@@ -30,34 +30,54 @@ $env:GRADLE_USER_HOME = 'E:\AI\audio\env\android-gradle-user-home'
 $env:Path = "$cmakeBin;$env:ANDROID_HOME\platform-tools;$env:ANDROID_HOME\cmdline-tools\latest\bin;$env:Path"
 
 # Fixed official tag tarball. No partial clone, no promisor blob fetches.
-$url = "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/refs/tags/$LlamaTag"
-$valid = $false
-if (Test-Path -LiteralPath $tarball -PathType Leaf) {
-    $actual = (Get-FileHash -Algorithm SHA256 $tarball).Hash.ToLowerInvariant()
-    $valid = $actual -eq $LlamaTarballSha256
-    if (-not $valid) { Remove-Item -LiteralPath $tarball -Force }
+# Re-extracting an unchanged tree invalidates every ninja object and makes
+# incremental builds impossible, so reuse only a tree that is verified by both
+# the source marker and a successful reverse patch check.
+$sourceMarker = Join-Path $llamaDir '.localcore-source'
+$expectedMarker = "$LlamaTag|$LlamaCommit|$LlamaTarballSha256"
+$patchPath = Join-Path $repoRoot 'native\patches\llama-v1.1.0-localcore.patch'
+$savedEap = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+$reuse = $false
+if ((Test-Path -LiteralPath $sourceMarker -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $llamaDir '.git')) -and (Test-Path -LiteralPath $patchPath -PathType Leaf)) {
+    if ((Get-Content -LiteralPath $sourceMarker -Raw).Trim() -eq $expectedMarker) {
+        git -C $llamaDir apply --reverse --check $patchPath 2>$null
+        $reuse = ($LASTEXITCODE -eq 0)
+    }
 }
-if (-not $valid) {
-    & curl.exe -L --retry 8 --retry-all-errors --retry-delay 1 -o $tarball $url
-    if ($LASTEXITCODE -ne 0) { throw "llama.cpp tarball download failed: $url" }
-    $actual = (Get-FileHash -Algorithm SHA256 $tarball).Hash.ToLowerInvariant()
-    if ($actual -ne $LlamaTarballSha256) { throw "llama.cpp tarball SHA-256 mismatch: expected $LlamaTarballSha256, got $actual" }
+$ErrorActionPreference = $savedEap
+
+if (-not $reuse) {
+    $url = "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/refs/tags/$LlamaTag"
+    $valid = $false
+    if (Test-Path -LiteralPath $tarball -PathType Leaf) {
+        $actual = (Get-FileHash -Algorithm SHA256 $tarball).Hash.ToLowerInvariant()
+        $valid = $actual -eq $LlamaTarballSha256
+        if (-not $valid) { Remove-Item -LiteralPath $tarball -Force }
+    }
+    if (-not $valid) {
+        & curl.exe -L --retry 8 --retry-all-errors --retry-delay 1 -o $tarball $url
+        if ($LASTEXITCODE -ne 0) { throw "llama.cpp tarball download failed: $url" }
+        $actual = (Get-FileHash -Algorithm SHA256 $tarball).Hash.ToLowerInvariant()
+        if ($actual -ne $LlamaTarballSha256) { throw "llama.cpp tarball SHA-256 mismatch: expected $LlamaTarballSha256, got $actual" }
+    }
+
+    if (Test-Path -LiteralPath $extractRoot) { Remove-Item -LiteralPath $extractRoot -Recurse -Force }
+    New-Item -ItemType Directory -Force $extractRoot | Out-Null
+    & tar -xzf $tarball -C $extractRoot
+    if ($LASTEXITCODE -ne 0) { throw 'llama.cpp tarball extraction failed' }
+    $extracted = Get-ChildItem -LiteralPath $extractRoot -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'CMakeLists.txt') } | Select-Object -First 1
+    if ($null -eq $extracted) { throw 'llama.cpp source tree not found in tarball' }
+    if (Test-Path -LiteralPath $llamaDir) { Remove-Item -LiteralPath $llamaDir -Recurse -Force }
+    Move-Item -LiteralPath $extracted.FullName -Destination $llamaDir
+
+    # Local git baseline makes patch application and idempotence checks reproducible.
+    git -c core.autocrlf=false -C $llamaDir init -q
+    git -c core.autocrlf=false -C $llamaDir add -A
+    git -c core.autocrlf=false -c user.email=local@core -c user.name=localcore -C $llamaDir commit -q -m "upstream $LlamaTag $LlamaCommit"
+    if ($LASTEXITCODE -ne 0) { throw 'llama.cpp local git baseline failed' }
+    Set-Content -LiteralPath $sourceMarker -Value $expectedMarker -Encoding ascii
 }
-
-if (Test-Path -LiteralPath $extractRoot) { Remove-Item -LiteralPath $extractRoot -Recurse -Force }
-New-Item -ItemType Directory -Force $extractRoot | Out-Null
-& tar -xzf $tarball -C $extractRoot
-if ($LASTEXITCODE -ne 0) { throw 'llama.cpp tarball extraction failed' }
-$extracted = Get-ChildItem -LiteralPath $extractRoot -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'CMakeLists.txt') } | Select-Object -First 1
-if ($null -eq $extracted) { throw 'llama.cpp source tree not found in tarball' }
-if (Test-Path -LiteralPath $llamaDir) { Remove-Item -LiteralPath $llamaDir -Recurse -Force }
-Move-Item -LiteralPath $extracted.FullName -Destination $llamaDir
-
-# Local git baseline makes patch application and idempotence checks reproducible.
-git -c core.autocrlf=false -C $llamaDir init -q
-git -c core.autocrlf=false -C $llamaDir add -A
-git -c core.autocrlf=false -c user.email=local@core -c user.name=localcore -C $llamaDir commit -q -m "upstream $LlamaTag $LlamaCommit"
-if ($LASTEXITCODE -ne 0) { throw 'llama.cpp local git baseline failed' }
 $commit = $LlamaCommit
 
 # Keep core patches reproducible; never hand-edit the cached upstream.
