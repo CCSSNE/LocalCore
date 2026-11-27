@@ -69,10 +69,10 @@ index c71582a..f22c147 100644
      void * cb_eval_user_data;
  
 diff --git a/tools/mtmd/mtmd-subcontext.cpp b/tools/mtmd/mtmd-subcontext.cpp
-index 640950c..f1e1f2a 100644
+index 640950c..3d6991c 100644
 --- a/tools/mtmd/mtmd-subcontext.cpp
 +++ b/tools/mtmd/mtmd-subcontext.cpp
-@@ -64,7 +64,9 @@ ggml_backend_dev_t mtmd_select_device(bool use_gpu, ggml_backend_dev_t device) {
+@@ -64,7 +64,10 @@ ggml_backend_dev_t mtmd_select_device(bool use_gpu, ggml_backend_dev_t device) {
  }
  
  mtmd_backends::mtmd_backends(ggml_backend_dev_t device, int n_threads, int max_nodes,
@@ -80,10 +80,11 @@ index 640950c..f1e1f2a 100644
 +                             ggml_backend_sched_eval_callback cb_eval, void * cb_eval_user_data,
 +                             ggml_backend_sched_graph_callback cb_eval_graph) {
 +    this->cb_eval_graph = cb_eval_graph;
++    this->cb_eval_user_data = cb_eval_user_data;
      threadpool = mtmd_threadpool_init(n_threads);
  
      backend_cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
-@@ -2613,6 +2615,9 @@ bool mtmd_subcontext::encode(mtmd_subctx_encode_params * params) {
+@@ -2613,6 +2616,9 @@ bool mtmd_subcontext::encode(mtmd_subctx_encode_params * params) {
  
      mtmd_backend_cpu_set_n_threads(backends.backend_cpu, params->n_threads);
  
@@ -94,14 +95,15 @@ index 640950c..f1e1f2a 100644
      if (status != GGML_STATUS_SUCCESS) {
          LOG_ERR("%s: ggml_backend_sched_graph_compute failed with error %d\n", __func__, status);
 diff --git a/tools/mtmd/mtmd-subcontext.h b/tools/mtmd/mtmd-subcontext.h
-index 853268b..98247e0 100644
+index 853268b..5bfc31a 100644
 --- a/tools/mtmd/mtmd-subcontext.h
 +++ b/tools/mtmd/mtmd-subcontext.h
-@@ -46,9 +46,12 @@ struct mtmd_backends {
+@@ -46,9 +46,13 @@ struct mtmd_backends {
      // its buffers fit the largest graph reserved by the subcontexts
      ggml_backend_sched_ptr sched;
  
 +    ggml_backend_sched_graph_callback cb_eval_graph = nullptr;
++    void * cb_eval_user_data = nullptr;
 +
      // device nullptr means CPU
      mtmd_backends(ggml_backend_dev_t device, int n_threads, int max_nodes,
