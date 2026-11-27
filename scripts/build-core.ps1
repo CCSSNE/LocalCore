@@ -7,7 +7,10 @@ param(
     [int]$Parallel = 4
 )
 
-$ErrorActionPreference = 'Stop'
+# Native tools (git/ninja/cmake) write progress and warnings to stderr. Handle
+# failures through explicit $LASTEXITCODE checks instead of letting PowerShell
+# convert that stream into terminating errors.
+$ErrorActionPreference = 'Continue'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $llamaDir = Join-Path $repoRoot '.runtime-build\llama.cpp'
 $tarball = Join-Path $repoRoot ".runtime-build\llama-$LlamaTag.tar.gz"
