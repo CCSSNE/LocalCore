@@ -14,18 +14,17 @@ $tarball = Join-Path $repoRoot ".runtime-build\llama-$LlamaTag.tar.gz"
 $extractRoot = Join-Path $repoRoot '.runtime-build\llama-src'
 $buildRoot = Join-Path $repoRoot '.runtime-build\core'
 $distRoot = Join-Path $repoRoot '.runtime-build\dist'
-$ndk = 'D:\AI\audio\android-sdk\ndk\27.3.13750724'
+$sdkRoot = 'E:\AI\audio\env\android-sdk'
+$ndk = Join-Path $sdkRoot 'ndk\27.3.13750724'
 $toolchain = Join-Path $ndk 'build\cmake\android.toolchain.cmake'
-$javaHome = if ($env:JAVA_HOME) { $env:JAVA_HOME } else { 'C:\Program Files\Eclipse Adoptium\jdk-17.0.19.10-hotspot' }
-$jar = Join-Path $javaHome 'bin\jar.exe'
-if (-not (Test-Path -LiteralPath $jar -PathType Leaf)) { throw "jar.exe not found: $jar" }
+$cmakeBin = Join-Path $sdkRoot 'cmake\3.22.1\bin'
 if (-not (Test-Path -LiteralPath $toolchain -PathType Leaf)) { throw "Android NDK toolchain not found: $toolchain" }
+if (-not (Test-Path -LiteralPath (Join-Path $cmakeBin 'cmake.exe') -PathType Leaf)) { throw "CMake not found: $cmakeBin" }
 
-$env:JAVA_HOME = $javaHome
-$env:ANDROID_HOME = 'D:\AI\audio\android-sdk'
-$env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
-$env:GRADLE_USER_HOME = 'D:\AI\audio\android-gradle-user-home'
-$env:Path = "$env:JAVA_HOME\bin;$env:ANDROID_HOME\platform-tools;$env:ANDROID_HOME\cmdline-tools\latest\bin;$env:Path"
+$env:ANDROID_HOME = $sdkRoot
+$env:ANDROID_SDK_ROOT = $sdkRoot
+$env:GRADLE_USER_HOME = 'E:\AI\audio\env\android-gradle-user-home'
+$env:Path = "$cmakeBin;$env:ANDROID_HOME\platform-tools;$env:ANDROID_HOME\cmdline-tools\latest\bin;$env:Path"
 
 # Fixed official tag tarball. No partial clone, no promisor blob fetches.
 $url = "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/refs/tags/$LlamaTag"
@@ -129,13 +128,9 @@ $metadata = [ordered]@{
 $metadata | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $packageRoot 'core.json')
 $zip = Join-Path $distRoot "localcore-core-$CoreVersion-android.zip"
 if (Test-Path $zip) { Remove-Item -LiteralPath $zip -Force }
-Push-Location $packageRoot
-try {
-    & $jar --create --file $zip .
-    if ($LASTEXITCODE -ne 0) { throw 'Core package creation failed' }
-} finally {
-    Pop-Location
-}
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+[System.IO.Compression.ZipFile]::CreateFromDirectory($resolvedPackageRoot, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
 $size = (Get-Item $zip).Length
 $assetUrl = "https://github.com/CCSSNE/LocalCore/releases/download/core-stable/$(Split-Path -Leaf $zip)"
