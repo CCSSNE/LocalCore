@@ -61,8 +61,14 @@ $commit = $LlamaCommit
 $patchMetadata = @()
 foreach ($patchName in @('llama-v1.1.0-localcore.patch')) {
     $patchPath = Join-Path $repoRoot "native\patches\$patchName"
+    # A failed reverse check is the expected "not applied yet" path; PowerShell
+    # must not turn that native stderr into a terminating error.
+    $savedEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     git -C $llamaDir apply --reverse --check $patchPath 2>$null
-    if ($LASTEXITCODE -ne 0) {
+    $alreadyApplied = $LASTEXITCODE -eq 0
+    $ErrorActionPreference = $savedEap
+    if (-not $alreadyApplied) {
         git -C $llamaDir apply --check $patchPath
         if ($LASTEXITCODE -ne 0) { throw "$patchName does not match the pinned source" }
         git -C $llamaDir apply $patchPath
