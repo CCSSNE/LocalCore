@@ -252,8 +252,10 @@ common_chat_params format_chat(Engine & runtime, const common_json & request) {
     if (request.contains("tools") && request.at("tools").is_array()) {
         inputs.tools = common_chat_tools_parse_oaicompat(request.at("tools"));
     }
-    inputs.tool_choice = common_chat_tool_choice_parse_oaicompat(
-            string_value(request, "tool_choice", "auto"));
+    const common_json tool_choice = request.contains("tool_choice") && request.at("tool_choice").is_string()
+            ? common_json(string_value(request, "tool_choice", "auto"))
+            : (request.contains("tool_choice") ? request.at("tool_choice") : common_json("auto"));
+    inputs.tool_choice = common_chat_tool_choice_parse_oaicompat(tool_choice, inputs.tools);
     inputs.parallel_tool_calls = bool_value(request, "parallel_tool_calls", false);
     inputs.add_generation_prompt = bool_value(request, "add_generation_prompt", true);
     inputs.enable_thinking = bool_value(request, "enable_thinking", true);
@@ -337,7 +339,7 @@ struct OutputStream {
         : callback(cb), user_data(data), chat(params != nullptr), events(json_events) {
         if (params != nullptr) {
             parser = common_chat_parser_params(*params);
-            if (!params->parser.empty()) parser.parser.load(params->parser);
+            if (!params->parser.empty()) parser.parser = params->parser;
         }
     }
 
@@ -350,7 +352,7 @@ struct OutputStream {
     void update(const std::string & text, bool partial) {
         common_chat_msg next;
         if (chat) {
-            next = common_chat_parse(text, partial, parser);
+            next = common_chat_parse(common_chat_input(text), partial, parser);
             next.set_tool_call_ids(tool_ids, [] {
                 static std::atomic<uint64_t> serial{0};
                 return "call_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())
@@ -560,8 +562,8 @@ extern "C" LOCALCORE_EXPORT int localcore_core_estimate_memory(
             const auto memory = mtmd_get_memory_usage(mmproj_path.c_str(),
                     vision_parameters(context_params.n_threads, progress));
             // A projector without any reported allocations is not a valid estimate.
-            if (memory.empty()) throw std::runtime_error("内存估算无法规划 MMPROJ: " + mmproj_path);
-            for (const auto & entry : memory) mmproj += entry.second;
+            if (memory.backend_mem_usage.empty()) throw std::runtime_error("内存估算无法规划 MMPROJ: " + mmproj_path);
+            for (const auto & entry : memory.backend_mem_usage) mmproj += entry.second;
         }
         common_json result = common_json::object({
                 {"version", localcore_core_version()},
@@ -658,7 +660,7 @@ static int infer_impl(void * instance, const char * request_json, localcore_toke
         if (kind == "chat") {
             chat = format_chat(runtime, request);
             chat_pointer = &chat;
-            prompt = chat.prompt;
+            prompt = chat.prompt.str();
         } else if (kind == "complete") {
             prompt = required(request, "prompt").get<std::string>();
         } else {
@@ -669,7 +671,6 @@ static int infer_impl(void * instance, const char * request_json, localcore_toke
         int32_t max_tokens = int_value(request, "max_tokens", 1024);
         auto stops = string_array(request, "stop");
         OutputStream stream(chat_pointer, token_callback, token_user_data, json_events);
-        stream.parser.reasoning_format = common_reasoning_format_from_name(string_value(request, "reasoning_format", "none"));
         computing = true;
         int prompt_tokens = media_paths.empty()
                 ? evaluate_text(runtime, prompt)

@@ -1,0 +1,193 @@
+diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
+index a077e22..af40a65 100644
+--- a/ggml/include/ggml-backend.h
++++ b/ggml/include/ggml-backend.h
+@@ -334,6 +334,11 @@ extern "C" {
+     //
+     typedef bool (*ggml_backend_sched_eval_callback)(struct ggml_tensor * t, bool ask, void * user_data);
+ 
++    // Optional pre-evaluation graph notification. The caller supplies the actual
++    // micro-batch token count (0 for vision); shares cb_eval_user_data. No compute
++    // is performed here. cb_eval observes completion using the existing scheduler.
++    typedef void (*ggml_backend_sched_graph_callback)(struct ggml_cgraph * graph, int64_t n_tokens, void * user_data);
++
+     // Callback while copying input weights of a split
+     // if the user returns false the scheduler simply copies the entire weight
+     // the callback is called only for input weights in host buffers
+diff --git a/include/llama.h b/include/llama.h
+index 9cc17a8..b7b6511 100644
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -400,6 +400,7 @@ extern "C" {
+         float    yarn_beta_slow;   // YaRN high correction dim
+         uint32_t yarn_orig_ctx;    // YaRN original context size
+ 
++        ggml_backend_sched_graph_callback cb_eval_graph;
+         ggml_backend_sched_eval_callback cb_eval;
+         void * cb_eval_user_data;
+ 
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index aa0b930..8ad5874 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -229,6 +229,7 @@ llama_context::llama_context(
+                                hparams.n_ctx_orig_yarn != 0 ? hparams.n_ctx_orig_yarn :
+                                                               hparams.n_ctx_train;
+ 
++    cparams.cb_eval_graph     = params.cb_eval_graph;
+     cparams.cb_eval           = params.cb_eval;
+     cparams.cb_eval_user_data = params.cb_eval_user_data;
+ 
+@@ -1880,6 +1881,9 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+         //LLAMA_LOG_INFO("graph set inputs time: %.3f ms\n", (ggml_time_us() - t_start_us)/1000.0);
+     }
+ 
++    if (cparams.cb_eval_graph) {
++        cparams.cb_eval_graph(res->get_gf(), ubatch.n_tokens, cparams.cb_eval_user_data);
++    }
+     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
+     if (status != GGML_STATUS_SUCCESS) {
+         LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
+@@ -4428,6 +4432,7 @@ llama_context_params llama_context_default_params() {
+         /*.yarn_beta_fast              =*/ -1.0f,
+         /*.yarn_beta_slow              =*/ -1.0f,
+         /*.yarn_orig_ctx               =*/ 0,
++        /*.cb_eval_graph               =*/ nullptr,
+         /*.cb_eval                     =*/ nullptr,
+         /*.cb_eval_user_data           =*/ nullptr,
+         /*.type_k                      =*/ GGML_TYPE_F16,
+diff --git a/src/llama-cparams.h b/src/llama-cparams.h
+index c71582a..f22c147 100644
+--- a/src/llama-cparams.h
++++ b/src/llama-cparams.h
+@@ -66,6 +66,7 @@ struct llama_cparams {
+     enum llama_rope_scaling_type rope_scaling_type;
+     enum llama_pooling_type pooling_type;
+ 
++    ggml_backend_sched_graph_callback cb_eval_graph;
+     ggml_backend_sched_eval_callback cb_eval;
+     void * cb_eval_user_data;
+ 
+diff --git a/tools/mtmd/mtmd-subcontext.cpp b/tools/mtmd/mtmd-subcontext.cpp
+index 640950c..f1e1f2a 100644
+--- a/tools/mtmd/mtmd-subcontext.cpp
++++ b/tools/mtmd/mtmd-subcontext.cpp
+@@ -64,7 +64,9 @@ ggml_backend_dev_t mtmd_select_device(bool use_gpu, ggml_backend_dev_t device) {
+ }
+ 
+ mtmd_backends::mtmd_backends(ggml_backend_dev_t device, int n_threads, int max_nodes,
+-                             ggml_backend_sched_eval_callback cb_eval, void * cb_eval_user_data) {
++                             ggml_backend_sched_eval_callback cb_eval, void * cb_eval_user_data,
++                             ggml_backend_sched_graph_callback cb_eval_graph) {
++    this->cb_eval_graph = cb_eval_graph;
+     threadpool = mtmd_threadpool_init(n_threads);
+ 
+     backend_cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
+@@ -2613,6 +2615,9 @@ bool mtmd_subcontext::encode(mtmd_subctx_encode_params * params) {
+ 
+     mtmd_backend_cpu_set_n_threads(backends.backend_cpu, params->n_threads);
+ 
++    if (backends.cb_eval_graph) {
++        backends.cb_eval_graph(gf, 0, backends.cb_eval_user_data);
++    }
+     auto status = ggml_backend_sched_graph_compute(backends.sched.get(), gf);
+     if (status != GGML_STATUS_SUCCESS) {
+         LOG_ERR("%s: ggml_backend_sched_graph_compute failed with error %d\n", __func__, status);
+diff --git a/tools/mtmd/mtmd-subcontext.h b/tools/mtmd/mtmd-subcontext.h
+index 853268b..98247e0 100644
+--- a/tools/mtmd/mtmd-subcontext.h
++++ b/tools/mtmd/mtmd-subcontext.h
+@@ -46,9 +46,12 @@ struct mtmd_backends {
+     // its buffers fit the largest graph reserved by the subcontexts
+     ggml_backend_sched_ptr sched;
+ 
++    ggml_backend_sched_graph_callback cb_eval_graph = nullptr;
++
+     // device nullptr means CPU
+     mtmd_backends(ggml_backend_dev_t device, int n_threads, int max_nodes,
+-                  ggml_backend_sched_eval_callback cb_eval, void * cb_eval_user_data);
++                  ggml_backend_sched_eval_callback cb_eval, void * cb_eval_user_data,
++                  ggml_backend_sched_graph_callback cb_eval_graph);
+     ~mtmd_backends();
+ 
+     std::map<ggml_backend_dev_t, size_t> get_mem_compute() const;
+diff --git a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
+index e99d257..96c2f43 100644
+--- a/tools/mtmd/mtmd.cpp
++++ b/tools/mtmd/mtmd.cpp
+@@ -601,6 +601,7 @@ mtmd_context_params mtmd_context_params_default() {
+         /* warmup            */ true,
+         /* image_min_tokens  */ -1,
+         /* image_max_tokens  */ -1,
++        /* cb_eval_graph    */ nullptr,
+         /* cb_eval           */ nullptr,
+         /* cb_eval_user_data */ nullptr,
+         /* batch_max_tokens  */ 1024,
+@@ -961,7 +962,8 @@ struct mtmd_context {
+ 
+         // no_alloc only measures memory, nothing is computed
+         backends = std::make_unique<mtmd_backends>(device, no_alloc ? 1 : ctx_params.n_threads, max_nodes,
+-                                                   ctx_params.cb_eval, ctx_params.cb_eval_user_data);
++                                                   ctx_params.cb_eval, ctx_params.cb_eval_user_data,
++                                                   ctx_params.cb_eval_graph);
+ 
+         // like llama_context::sched_reserve(), each warmup reserves its graph on the shared scheduler
+         mtmd_subctx_params sctx_params {
+@@ -5360,29 +5362,28 @@ mtmd_memory_usage mtmd_get_memory_usage(const char * mmproj_fname,
+ 
+     ctx_params.progress_callback = nullptr;
+ 
++    mtmd_log_set(stub_log_callback, nullptr); // suppress planning logs
+     try {
+-        mtmd_log_set(stub_log_callback, nullptr); // suppress logging
+         ctx.reset(new mtmd_context(mmproj_fname, nullptr, ctx_params, true));
++    } catch (...) {
+         mtmd_log_set(saved_log_callback, saved_log_user_data); // restore log callback
+-        // compute buffers are shared, weights are per model
+-        std::map<ggml_backend_dev_t, size_t> total_mem = ctx->backends->get_mem_compute();
+-        for (const auto * m : { ctx->models.v.get(), ctx->models.a.get(), ctx->models.gen_a.get() }) {
+-            if (m) {
+-                for (auto & [dev, size] : m->mem_weights) {
+-                    total_mem[dev] += size;
+-                }
++        throw; // planning failures must reach the caller, not become an empty estimate
++    }
++    mtmd_log_set(saved_log_callback, saved_log_user_data); // restore log callback
++    // compute buffers are shared, weights are per model
++    std::map<ggml_backend_dev_t, size_t> total_mem = ctx->backends->get_mem_compute();
++    for (const auto * m : { ctx->models.v.get(), ctx->models.a.get(), ctx->models.gen_a.get() }) {
++        if (m) {
++            for (auto & [dev, size] : m->mem_weights) {
++                total_mem[dev] += size;
+             }
+         }
+-        mtmd_memory_usage res;
+-        res.backend_mem_usage = std::move(total_mem);
+-        res.image_max_tokens  = ctx->ctx_v ? ctx->ctx_v->model.image_max_tokens() : -1;
+-        res.use_non_causal    = ctx->ctx_v ? mtmd_decode_use_non_causal(ctx.get(), nullptr) : false;
+-        return res;
+-    } catch (const std::exception & e) {
+-        mtmd_log_set(saved_log_callback, saved_log_user_data); // restore log callback
+-        LOG_ERR("%s: error: %s\n", __func__, e.what());
+-        return {{}, -1, false};
+     }
++    mtmd_memory_usage res;
++    res.backend_mem_usage = std::move(total_mem);
++    res.image_max_tokens  = ctx->ctx_v ? ctx->ctx_v->model.image_max_tokens() : -1;
++    res.use_non_causal    = ctx->ctx_v ? mtmd_decode_use_non_causal(ctx.get(), nullptr) : false;
++    return res;
+ }
+ 
+ //
+diff --git a/tools/mtmd/mtmd.h b/tools/mtmd/mtmd.h
+index 09cae0a..7024a09 100644
+--- a/tools/mtmd/mtmd.h
++++ b/tools/mtmd/mtmd.h
+@@ -120,6 +120,7 @@ struct mtmd_context_params {
+     int image_max_tokens; // maximum number of tokens for image input (default: read from metadata)
+ 
+     // callback function passed over to mtmd proper
++    ggml_backend_sched_graph_callback cb_eval_graph;
+     ggml_backend_sched_eval_callback cb_eval;
+     void * cb_eval_user_data;
+ 

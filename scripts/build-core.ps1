@@ -1,7 +1,8 @@
 param(
-    [string]$LlamaTag = 'v0.4.0',
-    [string]$LlamaCommit = '5266f24da75dc449bd56cbed7addb9c8e4a6a73e',
-    [string]$CoreVersion = '0.4.0-localcore.13',
+    [string]$LlamaTag = 'v1.1.0',
+    [string]$LlamaCommit = '171527522610996f5f0acf12334e185156ca8f44',
+    [string]$LlamaTarballSha256 = '370603b8d973f4c02cd68ff2b815859c0f71878a57075cf2758015ceb7fc7990',
+    [string]$CoreVersion = '1.1.0-localcore.14',
     [string[]]$Abis = @('arm64-v8a', 'x86_64'),
     [int]$Parallel = 4
 )
@@ -9,6 +10,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $llamaDir = Join-Path $repoRoot '.runtime-build\llama.cpp'
+$tarball = Join-Path $repoRoot ".runtime-build\llama-$LlamaTag.tar.gz"
+$extractRoot = Join-Path $repoRoot '.runtime-build\llama-src'
 $buildRoot = Join-Path $repoRoot '.runtime-build\core'
 $distRoot = Join-Path $repoRoot '.runtime-build\dist'
 $ndk = 'D:\AI\audio\android-sdk\ndk\27.3.13750724'
@@ -16,21 +19,48 @@ $toolchain = Join-Path $ndk 'build\cmake\android.toolchain.cmake'
 $javaHome = if ($env:JAVA_HOME) { $env:JAVA_HOME } else { 'C:\Program Files\Eclipse Adoptium\jdk-17.0.19.10-hotspot' }
 $jar = Join-Path $javaHome 'bin\jar.exe'
 if (-not (Test-Path -LiteralPath $jar -PathType Leaf)) { throw "jar.exe not found: $jar" }
+if (-not (Test-Path -LiteralPath $toolchain -PathType Leaf)) { throw "Android NDK toolchain not found: $toolchain" }
 
-if (-not (Test-Path (Join-Path $llamaDir '.git'))) {
-    git clone --filter=blob:none --no-checkout https://github.com/ggml-org/llama.cpp.git $llamaDir
-    if ($LASTEXITCODE -ne 0) { throw 'llama.cpp clone failed' }
+$env:JAVA_HOME = $javaHome
+$env:ANDROID_HOME = 'D:\AI\audio\android-sdk'
+$env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
+$env:GRADLE_USER_HOME = 'D:\AI\audio\android-gradle-user-home'
+$env:Path = "$env:JAVA_HOME\bin;$env:ANDROID_HOME\platform-tools;$env:ANDROID_HOME\cmdline-tools\latest\bin;$env:Path"
+
+# Fixed official tag tarball. No partial clone, no promisor blob fetches.
+$url = "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/refs/tags/$LlamaTag"
+$valid = $false
+if (Test-Path -LiteralPath $tarball -PathType Leaf) {
+    $actual = (Get-FileHash -Algorithm SHA256 $tarball).Hash.ToLowerInvariant()
+    $valid = $actual -eq $LlamaTarballSha256
+    if (-not $valid) { Remove-Item -LiteralPath $tarball -Force }
 }
-git -C $llamaDir fetch --depth 1 origin "refs/tags/$LlamaTag`:refs/tags/$LlamaTag"
-if ($LASTEXITCODE -ne 0) { throw 'llama.cpp fetch failed' }
-git -C $llamaDir checkout --detach $LlamaTag
-if ($LASTEXITCODE -ne 0) { throw 'llama.cpp checkout failed' }
-$commit = (git -C $llamaDir rev-parse HEAD).Trim()
-if ($commit -ne $LlamaCommit) { throw "Pinned llama.cpp commit mismatch: expected $LlamaCommit, got $commit" }
+if (-not $valid) {
+    & curl.exe -L --retry 8 --retry-all-errors --retry-delay 1 -o $tarball $url
+    if ($LASTEXITCODE -ne 0) { throw "llama.cpp tarball download failed: $url" }
+    $actual = (Get-FileHash -Algorithm SHA256 $tarball).Hash.ToLowerInvariant()
+    if ($actual -ne $LlamaTarballSha256) { throw "llama.cpp tarball SHA-256 mismatch: expected $LlamaTarballSha256, got $actual" }
+}
+
+if (Test-Path -LiteralPath $extractRoot) { Remove-Item -LiteralPath $extractRoot -Recurse -Force }
+New-Item -ItemType Directory -Force $extractRoot | Out-Null
+& tar -xzf $tarball -C $extractRoot
+if ($LASTEXITCODE -ne 0) { throw 'llama.cpp tarball extraction failed' }
+$extracted = Get-ChildItem -LiteralPath $extractRoot -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'CMakeLists.txt') } | Select-Object -First 1
+if ($null -eq $extracted) { throw 'llama.cpp source tree not found in tarball' }
+if (Test-Path -LiteralPath $llamaDir) { Remove-Item -LiteralPath $llamaDir -Recurse -Force }
+Move-Item -LiteralPath $extracted.FullName -Destination $llamaDir
+
+# Local git baseline makes patch application and idempotence checks reproducible.
+git -c core.autocrlf=false -C $llamaDir init -q
+git -c core.autocrlf=false -C $llamaDir add -A
+git -c core.autocrlf=false -c user.email=local@core -c user.name=localcore -C $llamaDir commit -q -m "upstream $LlamaTag $LlamaCommit"
+if ($LASTEXITCODE -ne 0) { throw 'llama.cpp local git baseline failed' }
+$commit = $LlamaCommit
 
 # Keep core patches reproducible; never hand-edit the cached upstream.
 $patchMetadata = @()
-foreach ($patchName in @('llama-graph-progress.patch', 'mtmd-memory-planning.patch')) {
+foreach ($patchName in @('llama-v1.1.0-localcore.patch')) {
     $patchPath = Join-Path $repoRoot "native\patches\$patchName"
     git -C $llamaDir apply --reverse --check $patchPath 2>$null
     if ($LASTEXITCODE -ne 0) {
@@ -88,6 +118,7 @@ $metadata = [ordered]@{
     coreVersion = $CoreVersion
     llamaTag = $LlamaTag
     llamaCommit = $commit
+    llamaTarballSha256 = $LlamaTarballSha256
     localcoreCommit = (git -C $repoRoot rev-parse HEAD).Trim()
     coreSourceSha256 = (Get-FileHash -Algorithm SHA256 (Join-Path $repoRoot 'native\core\localcore_core.cpp')).Hash.ToLowerInvariant()
     abiHeaderSha256 = (Get-FileHash -Algorithm SHA256 (Join-Path $repoRoot 'native\include\localcore_core_api.h')).Hash.ToLowerInvariant()
