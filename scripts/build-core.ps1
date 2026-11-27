@@ -92,6 +92,17 @@ if (Test-Path $packageRoot) { Remove-Item -LiteralPath $resolvedPackageRoot -Rec
 $libraries = [ordered]@{}
 foreach ($abi in $Abis) {
     $buildDir = Join-Path $buildRoot $abi
+    $cacheFile = Join-Path $buildDir 'CMakeCache.txt'
+    if (Test-Path -LiteralPath $cacheFile -PathType Leaf) {
+        $lines = Get-Content -LiteralPath $cacheFile
+        $cachedDir = (($lines | Where-Object { $_ -like 'CMAKE_CACHEFILE_DIR:*' } | Select-Object -First 1) -replace '^CMAKE_CACHEFILE_DIR:INTERNAL=', '').Replace('\', '/').TrimEnd('/')
+        $cachedHome = (($lines | Where-Object { $_ -like 'CMAKE_HOME_DIRECTORY:*' } | Select-Object -First 1) -replace '^CMAKE_HOME_DIRECTORY:INTERNAL=', '').Replace('\', '/').TrimEnd('/')
+        $expectedDir = ([System.IO.Path]::GetFullPath($buildDir)).Replace('\', '/').TrimEnd('/')
+        $expectedHome = ([System.IO.Path]::GetFullPath((Join-Path $repoRoot 'native\core'))).Replace('\', '/').TrimEnd('/')
+        if ($cachedDir -ine $expectedDir -or $cachedHome -ine $expectedHome) {
+            Remove-Item -LiteralPath $buildDir -Recurse -Force
+        }
+    }
     cmake -S (Join-Path $repoRoot 'native\core') -B $buildDir -G Ninja `
         "-DCMAKE_TOOLCHAIN_FILE=$toolchain" `
         "-DANDROID_ABI=$abi" `
