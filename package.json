@@ -3,8 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "start": "react-native start",
-    "build:android:release": "cd android && gradlew.bat assembleRelease"
+    "start": "node scripts/gen-hot-reference.mjs && react-native start",
+    "gen:hot-reference": "node scripts/gen-hot-reference.mjs",
+    "build:android:release": "node scripts/gen-hot-reference.mjs && cd android && gradlew.bat assembleRelease"
   },
   "dependencies": {
     "@react-native-async-storage/async-storage": "^2.2.0",
