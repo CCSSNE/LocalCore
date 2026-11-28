@@ -1207,8 +1207,10 @@ export default function App() {
             if (request !== modelSettingsRequest.current) return;
             const types: string[] = JSON.parse(String(raw ?? '[]'));
             setSpecTypes(types);
-            const current = String(root?.load?.specType ?? 'none');
-            setSpecType(types.includes(current) ? current : 'none');
+            const configured = Object.prototype.hasOwnProperty.call(root?.load ?? {}, 'specType');
+            const current = configured ? String(root?.load?.specType ?? 'none') : 'none';
+            // 未显式配置时核心会自动启用探测到的第一个模式，UI 同步高亮该模式。
+            setSpecType(types.includes(current) ? current : (configured ? 'none' : types[0] ?? 'none'));
           })
           .catch((e: any) => push('fail', 'FAIL 探测草稿模式 => ' + (e?.message ?? String(e))));
       })

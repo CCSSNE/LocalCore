@@ -705,9 +705,13 @@ extern "C" LOCALCORE_EXPORT int localcore_core_load_model(
         runtime.templates = common_chat_templates_init(
                 runtime.model, string_value(request, "chatTemplate"));
         const std::string draft_path = string_value(request, "draftPath");
-        const std::string spec_type = string_value(request, "specType");
         // 复用刚加载好的 runtime.model：避免冷启动时为探测 MTP 再读一遍 GGUF。
         common_json detected = detect_spec_types(model_path, draft_path, runtime.model);
+        std::string spec_type = string_value(request, "specType");
+        // 未显式指定时，探测到草稿能力就默认启用第一个模式。显式 "none" 才关闭。
+        if (!request.contains("specType") && detected.is_array() && !detected.empty()) {
+            spec_type = detected.at(0).get<std::string>();
+        }
         bool spec_ready = false;
         if (!spec_type.empty() && spec_type != "none") {
             const auto requested = common_speculative_types_from_names({spec_type});
