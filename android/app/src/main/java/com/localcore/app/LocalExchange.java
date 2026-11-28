@@ -619,6 +619,8 @@ public final class LocalExchange {
         java.util.List<String> entries = com.localcore.io.Archives.isZip(file)
                 ? com.localcore.io.Archives.zipEntries(file)
                 : com.localcore.io.Archives.tarEntries(file);
+        events.info("resource", "导入核心条目: " + entries + " 设备ABI="
+                + java.util.Arrays.toString(android.os.Build.SUPPORTED_ABIS));
         return pickCoreEntry(entries, name);
     }
 
@@ -627,32 +629,37 @@ public final class LocalExchange {
         for (String entry : entries) {
             if (entry.endsWith(".so")) soEntries.add(entry);
         }
-        String abi = null;
-        java.util.List<String> candidates = null;
-        for (String supported : android.os.Build.SUPPORTED_ABIS) {
-            java.util.List<String> matching = new java.util.ArrayList<>();
-            String marker = "jniLibs/" + supported + "/";
+        if (soEntries.isEmpty()) {
+            throw new IllegalArgumentException("核心包内没有 .so: " + name + " 条目=" + entries
+                    + " 设备ABI=" + java.util.Arrays.toString(android.os.Build.SUPPORTED_ABIS));
+        }
+        // 设备 ABI 优先；其次常见 ABI；最后任意 liblocalcore_core.so。
+        // ABI 兼容性由 loader 在 dlopen 时以 ELF machine + ABI 版本校验，导入阶段不替运行期裁决。
+        java.util.List<String> abiOrder = new java.util.ArrayList<>();
+        for (String supported : android.os.Build.SUPPORTED_ABIS) abiOrder.add(supported);
+        for (String fallback : new String[]{"arm64-v8a", "x86_64", "armeabi-v7a", "x86"}) {
+            if (!abiOrder.contains(fallback)) abiOrder.add(fallback);
+        }
+        for (String abi : abiOrder) {
+            String marker = "jniLibs/" + abi + "/";
+            for (String preferred : preferredLibraries()) {
+                for (String entry : soEntries) {
+                    if (entry.contains(marker) && entry.endsWith(preferred)) return entry;
+                }
+            }
             for (String entry : soEntries) {
-                if (entry.contains(marker)) matching.add(entry);
-            }
-            if (!matching.isEmpty()) {
-                abi = supported;
-                candidates = matching;
-                break;
+                if (entry.contains(marker)) return entry;
             }
         }
-        if (candidates == null) {
-            throw new IllegalArgumentException("核心包内没有 jniLibs/<abi>/*.so: " + name);
-        }
-        for (String preferred : preferredLibraries(abi)) {
-            for (String entry : candidates) {
+        for (String preferred : preferredLibraries()) {
+            for (String entry : soEntries) {
                 if (entry.endsWith(preferred)) return entry;
             }
         }
-        return candidates.get(0);
+        return soEntries.get(0);
     }
 
-    private static java.util.List<String> preferredLibraries(String abi) {
+    private static java.util.List<String> preferredLibraries() {
         java.util.List<String> result = new java.util.ArrayList<>();
         result.add("liblocalcore_core.so");
         return result;
