@@ -387,6 +387,7 @@ export default function App() {
   const [hotControlValues, setHotControlValues] = useState<HotControlValues>({});
   const [hotInputText, setHotInputText] = useState<Record<string, string>>({});
   const [extraHotOpen, setExtraHotOpen] = useState(false);
+  const [hotHelpOpen, setHotHelpOpen] = useState(false);
   const [extraHotDraft, setExtraHotDraft] = useState(EMPTY_HOT_DEFINITION);
   const [extraHotError, setExtraHotError] = useState<string | null>(null);
   const [coreRt, setCoreRt] = useState<{cuPhase: string | null; cuError: string | null}>({
@@ -1295,9 +1296,8 @@ export default function App() {
     setExtraHotError(null);
   };
 
-  const printHotJsonReference = () => {
-    push('ok', '=== 热设置 JSON 解析参考（可长按复制）===\n' + HOT_JSON_REFERENCE);
-  };
+  const copyHotJsonReference = () =>
+    run('复制热设置 JSON 解析参考', () => Backend.copyText(HOT_JSON_REFERENCE));
 
   const saveExtraHotSettings = () => {
     let formatted = '';
@@ -2176,12 +2176,10 @@ export default function App() {
         onRequestClose={closeExtraHotSettings}>
         <Pressable style={styles.settingsMask} onPress={closeExtraHotSettings}>
           <Pressable style={styles.extraHotCard} onPress={e => e.stopPropagation()}>
-            <View style={styles.headerBtnRow}>
-              <Text style={styles.settingsTitle}>编辑额外热设置定义</Text>
-              <TouchableOpacity style={styles.helpBtn} onPress={printHotJsonReference}>
-                <Text style={styles.helpBtnText}>?</Text>
-              </TouchableOpacity>
-            </View>
+            <Text style={styles.settingsTitle}>编辑额外热设置定义</Text>
+            <TouchableOpacity style={styles.helpBtn} onPress={() => setHotHelpOpen(true)}>
+              <Text style={styles.helpBtnText}>?</Text>
+            </TouchableOpacity>
             <TextInput
               value={extraHotDraft}
               onChangeText={setExtraHotDraft}
@@ -2200,6 +2198,24 @@ export default function App() {
                 <Text>保存</Text>
               </TouchableOpacity>
             </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      <Modal
+        visible={hotHelpOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setHotHelpOpen(false)}>
+        <Pressable style={styles.settingsMask} onPress={() => setHotHelpOpen(false)}>
+          <Pressable style={styles.helpCard} onPress={e => e.stopPropagation()}>
+            <Text style={styles.settingsTitle}>热设置 JSON 解析参考</Text>
+            <ScrollView style={styles.helpBody}>
+              <Text style={styles.helpText} selectable>{HOT_JSON_REFERENCE}</Text>
+            </ScrollView>
+            <TouchableOpacity style={[styles.btn, styles.btnLast]} onPress={copyHotJsonReference}>
+              <Text>一键复制</Text>
+            </TouchableOpacity>
           </Pressable>
         </Pressable>
       </Modal>
@@ -2301,10 +2317,14 @@ const styles = StyleSheet.create({
   extraHotCard: {width: '90%', height: '72%', backgroundColor: '#ffffff', borderRadius: 12, padding: 16},
   settingsTitle: {fontSize: 16, fontWeight: 'bold', color: '#111111', marginBottom: 8},
   helpBtn: {
-    width: 22, height: 22, borderRadius: 11, borderWidth: 1, borderColor: '#888888',
-    alignItems: 'center', justifyContent: 'center', marginBottom: 8,
+    position: 'absolute', top: 12, right: 12,
+    width: 26, height: 26, borderRadius: 13, borderWidth: 1, borderColor: '#888888',
+    alignItems: 'center', justifyContent: 'center',
   },
-  helpBtnText: {color: '#666666', fontSize: 14, fontWeight: 'bold', lineHeight: 16},
+  helpBtnText: {color: '#666666', fontSize: 15, fontWeight: 'bold', lineHeight: 17},
+  helpCard: {width: '90%', height: '72%', backgroundColor: '#ffffff', borderRadius: 12, padding: 16},
+  helpBody: {flex: 1, marginBottom: 10},
+  helpText: {fontSize: 12, color: '#222222', lineHeight: 18},
   settingsInput: {
     borderWidth: 1,
     borderColor: '#dddddd',
