@@ -710,8 +710,23 @@ extern "C" LOCALCORE_EXPORT int localcore_core_load_model(
         runtime.cancelled.store(false, std::memory_order_relaxed);
         common_json request = common_json::parse(request_json == nullptr ? "" : request_json);
         runtime.unload();
-        llama_model_params model_params = llama_model_default_params();
         std::string model_path = required(request, "modelPath").get<std::string>();
+        std::string draft_path = string_value(request, "draftPath");
+        // MTP 权重必须在主模型加载时就读入（ml.load_mtp=true），否则 nextn 层
+        // 以 TENSOR_SKIP 跳过，后续建 MTP context 会在 graph_mtp 断言崩溃。
+        // 需与下方默认启用逻辑用同一份 spec_type，不能分两次判断。
+        std::string spec_type = string_value(request, "specType");
+        if (!request.contains("specType")) {
+            // 默认启用：先看内置 MTP 权重，再看配对的草稿 GGUF 声明的类型。
+            if (model_mtp_tensors_present(model_path)) {
+                spec_type = common_speculative_type_to_str(COMMON_SPECULATIVE_TYPE_DRAFT_MTP);
+            } else if (!draft_path.empty()) {
+                auto draft_types = common_speculative_types_from_gguf(draft_path);
+                if (!draft_types.empty()) spec_type = common_speculative_type_to_str(draft_types.front());
+            }
+        }
+        llama_model_params model_params = llama_model_default_params();
+        model_params.load_mtp = (spec_type == common_speculative_type_to_str(COMMON_SPECULATIVE_TYPE_DRAFT_MTP));
         runtime.model = llama_model_load_from_file(model_path.c_str(), model_params);
         if (runtime.model == nullptr) throw std::runtime_error("llama.cpp 无法加载模型: " + model_path);
         llama_context_params context_params = context_parameters(request, runtime.progress);
@@ -727,14 +742,8 @@ extern "C" LOCALCORE_EXPORT int localcore_core_load_model(
         }
         runtime.templates = common_chat_templates_init(
                 runtime.model, string_value(request, "chatTemplate"));
-        const std::string draft_path = string_value(request, "draftPath");
-        // 复用刚加载好的 runtime.model：避免冷启动时为探测 MTP 再读一遍 GGUF。
+        // 复用刚加载好的 runtime.model 校验探测结果；spec_type 已在加载前定好。
         common_json detected = detect_spec_types(model_path, draft_path, runtime.model);
-        std::string spec_type = string_value(request, "specType");
-        // 未显式指定时，探测到草稿能力就默认启用第一个模式。显式 "none" 才关闭。
-        if (!request.contains("specType") && detected.is_array() && !detected.empty()) {
-            spec_type = detected.at(0).get<std::string>();
-        }
         bool spec_ready = false;
         if (!spec_type.empty() && spec_type != "none") {
             const auto requested = common_speculative_types_from_names({spec_type});
