@@ -10,6 +10,7 @@ android/app/src/main/jniLibs/
 node_modules/
 *.apk
 *.aab
+signing/
 *.hprof
 .runtime-build/
 
