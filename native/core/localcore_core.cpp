@@ -492,8 +492,7 @@ std::string generate_speculative(Engine & runtime, common_params_sampling & para
                                  int32_t max_tokens, const std::vector<std::string> & stops,
                                  int & completion_tokens, OutputStream & stream, std::string & finish_reason) {
     const llama_vocab * vocab = llama_model_get_vocab(runtime.model);
-    owned<common_sampler, common_sampler_free> sampler(
-            common_sampler_init(runtime.model, params), common_sampler_free);
+    common_sampler_ptr sampler(common_sampler_init(runtime.model, params));
     if (!sampler) throw std::runtime_error("Sampler initialization failed");
     const llama_seq_id seq = 0;
     const llama_tokens & prompt = runtime.prompt_tokens;
