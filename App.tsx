@@ -1185,6 +1185,8 @@ export default function App() {
     setTplText('');
     setStForm({});
     setStOrig({form: {}, loadJson: '{}', inferenceJson: '{}', tpl: '', ready: false});
+    setSpecTypes([]);
+    setSpecType('none');
     setTplLoading(true);
     setTplOpen(true);
     Promise.all([Backend.getModelSettings(model.id), Backend.getModelTemplate(model.id)])
@@ -2083,21 +2085,19 @@ export default function App() {
                     />
                   </View>
                 ))}
-                {specTypes.length > 0 ? (
-                  <View style={{marginTop: 10}}>
-                    <Text style={styles.hint}>草稿模式</Text>
-                    <View style={styles.rowBtns}>
-                      {['none', ...specTypes].map(mode => (
-                        <TouchableOpacity
-                          key={mode}
-                          style={[styles.btn, styles.btnFlex, mode === specType ? styles.btnActive : null]}
-                          onPress={() => setSpecType(mode)}>
-                          <Text>{mode === 'none' ? '无' : mode}</Text>
-                        </TouchableOpacity>
-                      ))}
-                    </View>
+                <View style={{marginTop: 10}}>
+                  <Text style={styles.hint}>草稿模式</Text>
+                  <View style={styles.rowBtns}>
+                    {['none', ...specTypes].map(mode => (
+                      <TouchableOpacity
+                        key={mode}
+                        style={[styles.btn, styles.btnFlex, mode === specType ? styles.btnActive : null]}
+                        onPress={() => setSpecType(mode)}>
+                        <Text>{mode === 'none' ? '无' : mode}</Text>
+                      </TouchableOpacity>
+                    ))}
                   </View>
-                ) : null}
+                </View>
                 <Text style={styles.hint}>聊天模板</Text>
                 <View style={styles.rowBtns}>
                   <TouchableOpacity
