@@ -321,6 +321,10 @@ export default function App() {
   const progressStarted = useRef(false);
   const progressT0 = useRef(0);
   const latestProgress = useRef<{phase: string; done: number; total: number; elapsedMs: number; receivedAt: number} | null>(null);
+  // 进度变动逐点留痕：记录上一次变动点，用于计算「距上次变动间隔」与瞬时速度。
+  // 目的：忠实记录每次 done 变动前后的时间，定位「预填充 100% 却不吐字」的卡点。
+  const lastProgressTick = useRef<{done: number; elapsedMs: number; at: number} | null>(null);
+  const prefillDoneAt = useRef(0);
   const [chatGate, setChatGate] = useState<{loading: boolean; models: number; loaded: boolean}>({
     loading: true,
     models: 0,
@@ -806,6 +810,17 @@ export default function App() {
     const sub = chatEvents.addListener('LocalCoreChatToken', (token: any) => {
       const piece = String(token ?? '');
       if (!piece) return;
+      if (!prefillComplete.current) {
+        // 忠实记录「预填充完成(100%) → 首字吐出」的空窗墙钟耗时。
+        // 这段过去完全没日志，正是「100% 后卡几十秒」定位不到的根因。
+        const now = Date.now();
+        const lastProg = latestProgress.current;
+        const gapMs = prefillDoneAt.current > 0 ? now - prefillDoneAt.current : 0;
+        const lastTickMs = lastProgressTick.current ? now - lastProgressTick.current.at : 0;
+        push('info', `·· 首字延迟: 预填充100%→首token=${gapMs}ms, 末次进度变动→首token=${lastTickMs}ms, ` +
+          `末次进度=${lastProg ? `${lastProg.done}/${lastProg.total} (核心累计${lastProg.elapsedMs}ms)` : '无'}`);
+        prefillDoneAt.current = 0;
+      }
       setProgressMsg('');
       prefillComplete.current = true;
       push('info', piece);
@@ -825,13 +840,31 @@ export default function App() {
       push('info', '·· ' + s);
     });
     const progSub = chatEvents.addListener('LocalCoreChatProgress', (event: any) => {
-      if (prefillComplete.current) return;
       const phase = String(event?.phase ?? '');
       if (!phase) return;
       const done = Number(event?.done ?? 0);
       const total = Number(event?.total ?? 0);
-      if (progressT0.current === 0) progressT0.current = Date.now();
-      latestProgress.current = {phase, done, total, elapsedMs: Number(event?.elapsedMs ?? 0), receivedAt: Date.now()};
+      const elapsedMs = Number(event?.elapsedMs ?? 0);
+      const now = Date.now();
+      // 核心用阶段文本推来的「进度校验」诊断行，直接进日志，不受 prefillComplete 过滤。
+      if (phase.startsWith('进度校验')) {
+        push('info', '·· ' + fmtClock(new Date(now)) + ' ' + phase);
+        return;
+      }
+      if (prefillComplete.current) return;
+      if (progressT0.current === 0) progressT0.current = now;
+      const prev = lastProgressTick.current;
+      // 逐变动点忠实留痕：墙钟时刻、done 推进量、距上次变动的墙钟间隔、核心累计耗时、瞬时速度。
+      const deltaDone = prev ? done - prev.done : done;
+      const wallGap = prev ? now - prev.at : 0;
+      const coreGap = prev ? elapsedMs - prev.elapsedMs : elapsedMs;
+      push('info', `·· [进度] ${fmtClock(new Date(now))} ${PROGRESS_LABELS[phase] ?? phase} ` +
+        `${done}/${total} +${deltaDone}t 墙钟间隔${wallGap}ms 核心耗时+${coreGap}ms(累计${elapsedMs}ms) ` +
+        `瞬时${fmtSpeed(Math.max(deltaDone, 0), Math.max(wallGap, 0))}`);
+      lastProgressTick.current = {done, elapsedMs, at: now};
+      // 100% 的那一刻打点，供首字到达时计算空窗。
+      if (total > 0 && done >= total) prefillDoneAt.current = now;
+      latestProgress.current = {phase, done, total, elapsedMs, receivedAt: now};
       progressStarted.current = true;
     });
     // 回调只保存计算快照，显示统一由 100ms 定时器驱动，不等待新 token。
@@ -1077,6 +1110,8 @@ export default function App() {
     prefillComplete.current = false;
     progressStarted.current = false;
     latestProgress.current = null;
+    lastProgressTick.current = null;
+    prefillDoneAt.current = 0;
     // 从第一个 core progress 事件起算，避免把模型冷加载静默期算进预填充耗时。
     progressT0.current = 0;
     const label = '聊天推理';
@@ -1248,9 +1283,15 @@ export default function App() {
       }
     }
     if (Object.keys(fixed).length > 0) setStForm(prev => ({...prev, ...fixed}));
+    // 未显式配置 specType 时，核心会自动启用探测到的第一个模式，UI 也据此高亮。
+    // 比较基准必须用「实际生效值」：否则点「无」会被误判成没改动而不保存，
+    // 下次打开又被自动探测高亮回 MTP —— 表现就是「关不掉」。
+    const origSpecType = Object.prototype.hasOwnProperty.call(origLoad, 'specType')
+      ? String(origLoad.specType ?? 'none')
+      : (specTypes[0] ?? 'none');
     const dirty =
       LOAD_FIELDS.some(field => String(finalLoad[field.key] ?? '') !== String(stOrig.form[field.key] ?? '')) ||
-      String(origLoad.specType ?? 'none') !== specType ||
+      origSpecType !== specType ||
       tplText !== stOrig.tpl;
     if (!dirty) return;
     const text = tplText;

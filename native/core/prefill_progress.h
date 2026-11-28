@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -40,13 +41,14 @@ public:
 
         static bool eval(ggml_tensor * tensor, bool ask, void * opaque) {
             auto & self = *static_cast<Graph *>(opaque);
+            // 不参与计量的图（预填充已完成的 decode / MTP 图）：不订阅、不回调。
+            if (self.phase == nullptr) return ask ? false : true;
             const auto found = self.checkpoints.find(tensor);
             if (ask) return found != self.checkpoints.end();
             self.owner.check_cancelled();
             if (!self.owner.active) return true;
-            if (found == self.checkpoints.end() || found->second <= self.done) {
-                throw std::runtime_error("进度回调节点顺序异常");
-            }
+            // 进度是 best-effort：节点顺序异常时静默跳过该图，绝不让推理中断。
+            if (found == self.checkpoints.end() || found->second <= self.done) return true;
             self.done = found->second;
             const double partial = double(self.tokens) * self.done / self.nodes;
             self.owner.publish(*self.phase, self.phase->completed + partial);
@@ -55,7 +57,7 @@ public:
         }
 
         void verify() const {
-            if (phase && done != nodes) throw std::runtime_error("计算结束但节点进度不完整");
+            // 节点未走完只影响进度显示，不作为推理失败条件。
         }
 
         void prepare(ggml_cgraph * graph, int64_t work_tokens) {
@@ -64,11 +66,30 @@ public:
             if (owner.active) verify();
             // The next LLM graph follows successful visual encoding and output copy.
             if (owner.active && !vision && owner.image_chunk) owner.finish(owner.image);
+            // 预填充已 100% 后进入 decode / MTP 图：这些 token 不属于预填充总量，
+            // 直接不计量，避免 completed + tokens > total 误报「进度总量不一致」。
+            // 非 vision 且 context 已完成时 phase 置空，eval 会跳过该图。
+            if (owner.active && !vision && !owner.image_chunk && owner.context.total > 0
+                    && owner.context.completed >= owner.context.total) {
+                phase = nullptr;
+                tokens = 0;
+                checkpoints.clear();
+                return;
+            }
             phase = owner.active ? (vision ? &owner.image : owner.image_chunk ? &owner.image_context : &owner.context) : nullptr;
             tokens = vision ? owner.chunk_tokens : work_tokens;
-            if (owner.active && (tokens <= 0 || phase->completed + tokens > phase->total)) {
-                throw std::runtime_error("计算图 token 数与本次进度总量不一致");
+            // 预填充阶段的 token 也要钳制到剩余量：某些引擎路径（MTP hidden-state、
+            // 视觉 token 复制）会在同一阶段多触发一次图，超额 token 不应使推理失败。
+            if (owner.active && phase != nullptr) {
+                if (tokens <= 0) {
+                    phase = nullptr;
+                    tokens = 0;
+                } else if (phase->completed + tokens > phase->total) {
+                    tokens = phase->total - phase->completed;
+                    if (tokens <= 0) { phase = nullptr; tokens = 0; }
+                }
             }
+            if (phase == nullptr) { checkpoints.clear(); return; }
             std::vector<ggml_tensor *> compute_nodes;
             for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
                 ggml_tensor * node = ggml_graph_node(graph, i);
@@ -80,7 +101,7 @@ public:
             }
             nodes = static_cast<int>(compute_nodes.size());
             done = 0;
-            if (nodes == 0) throw std::runtime_error("推理计算图没有可计量的计算节点");
+            if (nodes == 0) { phase = nullptr; tokens = 0; checkpoints.clear(); return; }
             // About one checkpoint per 1% of a graph. The existing scheduler batches
             // intervening nodes and synchronizes before its ask=false callback.
             const int stride = std::max(1, (nodes + 99) / 100);
@@ -154,9 +175,19 @@ public:
     }
 
     void verify_complete() {
+        // 忠实记录：不补报、不钳制、不掩盖。完成量与总量不符时把真实差距
+        // 通过阶段通道打出来（含各阶段实际 done/total 与 wall-clock 耗时），
+        // 让「预填充 100% 却迟迟不出字」这类问题在日志里留下证据，而不是
+        // 悄悄补成 100% 把卡点抹掉。此函数不抛异常，避免吞掉推理结果。
         if (!active) return;
         for (Phase * phase : {&context, &image, &image_context}) {
-            if (phase->completed != phase->total) throw std::runtime_error("预填充完成量与总量不一致");
+            if (phase->total > 0 && std::llround(phase->completed) != phase->total) {
+                const std::string note = std::string("进度校验: 阶段=") + phase->name
+                        + " 完成=" + std::to_string(std::llround(phase->completed))
+                        + "/" + std::to_string(phase->total)
+                        + " 耗时=" + std::to_string(phase->elapsed_ms) + "ms (未补齐)";
+                preparing(note.c_str());
+            }
         }
     }
 

@@ -152,6 +152,10 @@ llama_context_params context_parameters(const common_json & request, PrefillProg
     // 推测解码一次批次需容纳 id_last + 最多 3 个草稿 token。
     if (speculative) params.n_batch = std::max<int32_t>(params.n_batch, 4);
     params.n_ubatch = params.n_batch;
+    // 关键：官方 common_context_params_to_llama 对推测解码设 n_rs_seq=draft.n_max。
+    // MTP 的 partial acceptance 依赖 KV cache 预留可删除 sequence slot 做位置回退；
+    // n_rs_seq=0 时 seq_rm 无法回退，target logits 与 draft 错位 → 输出 XML 乱码。
+    if (speculative) params.n_rs_seq = 3;
     params.n_threads = integer("threads", 1);
     params.n_threads_batch = params.n_threads;
     params.cb_eval_graph = PrefillProgress::Graph::begin;
@@ -561,6 +565,8 @@ std::string generate_speculative(Engine & runtime, common_params_sampling & para
     common_prompt_checkpoint ckpt;
     const bool use_ckpt = common_context_can_seq_rm(runtime.context) == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
     llama_context * draft_context = runtime.spec_init ? runtime.spec_init->context() : nullptr;
+    const bool use_ckpt_dft = draft_context != nullptr
+            && common_context_can_seq_rm(draft_context) == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
 
     std::string output;
     completion_tokens = 0;
@@ -572,6 +578,9 @@ std::string generate_speculative(Engine & runtime, common_params_sampling & para
             ckpt.update_pos(prompt_tgt.size(),
                     llama_memory_seq_pos_min(llama_get_memory(runtime.context), seq),
                     llama_memory_seq_pos_max(llama_get_memory(runtime.context), seq));
+            // 官方 speculative-simple：草稿生成前保存 draft context 检查点，
+            // 验证批次前再恢复，保证 MTP KV 位置与 hidden-state 对齐。
+            if (use_ckpt_dft) ckpt.update_dft(draft_context, seq, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
             int n_draft_max = static_cast<int>(llama_n_ctx(runtime.context)) - static_cast<int>(n_past) - 2;
             if (max_tokens >= 0) n_draft_max = std::min(n_draft_max, max_tokens - emitted - 1);
             n_draft_max = std::max(n_draft_max, 0);
@@ -585,9 +594,16 @@ std::string generate_speculative(Engine & runtime, common_params_sampling & para
             };
             common_speculative_draft(runtime.spec.get());
             if (!draft.empty() && use_ckpt) ckpt.update_tgt(runtime.context, seq, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+            // 恢复草稿检查点后再清理验证区，与官方对齐。
             if (draft_context != nullptr) {
+                if (use_ckpt_dft && !ckpt.load_dft(draft_context, seq, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY)) {
+                    throw std::runtime_error("草稿检查点恢复失败");
+                }
                 llama_memory_seq_rm(llama_get_memory(draft_context), seq, ckpt.pos_max + 1, -1);
             }
+        } else if (use_ckpt) {
+            // 复用上一轮部分接受的草稿时，检查点必须有效。
+            if (ckpt.empty()) throw std::runtime_error("草稿复用时检查点为空");
         }
         batch_tgt.clear();
         batch_tgt.add(id_last, n_past++, seq, true);
