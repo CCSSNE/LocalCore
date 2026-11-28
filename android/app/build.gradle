@@ -30,7 +30,7 @@ android {
     }
     signingConfigs {
         localCore {
-            def ks = rootProject.file('signing/debug.keystore')
+            def ks = rootProject.file('../signing/debug.keystore')
             if (!ks.exists()) { throw new GradleException("Missing signing keystore: ${ks}") }
             storeFile ks
             storePassword 'android'
