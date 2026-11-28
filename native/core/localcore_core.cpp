@@ -9,6 +9,7 @@
 #include "mtmd-helper.h"
 #include "mtmd.h"
 #include "sampling.h"
+#include "speculative.h"
 #include "common/unicode.h"
 #include <chrono>
 
@@ -43,6 +44,13 @@ struct Engine {
     llama_model * model = nullptr;
     llama_context * context = nullptr;
     mtmd_context * vision = nullptr;
+    // Draft model and its context are owned by spec_init; spec consumes them.
+    // Declaration order matters: spec must be destroyed before spec_init.
+    common_speculative_ptr spec;
+    common_speculative_init_result_ptr spec_init;
+    llama_tokens prompt_tokens;
+    llama_token last_token = LLAMA_TOKEN_NULL;
+    llama_pos next_position = 0;
     common_chat_templates_ptr templates;
     std::atomic_bool cancelled{false};
     PrefillProgress progress{cancelled};
@@ -67,6 +75,11 @@ struct Engine {
     void unload() {
         progress.stop();
         templates.reset();
+        spec.reset();
+        spec_init.reset();
+        prompt_tokens.clear();
+        last_token = LLAMA_TOKEN_NULL;
+        next_position = 0;
         if (vision != nullptr) {
             mtmd_free(vision);
             vision = nullptr;
@@ -120,6 +133,8 @@ float float_value(const common_json & object, const char * key, float fallback) 
 // Loading and planning must use the same parameters; only allocation mode differs.
 llama_context_params context_parameters(const common_json & request, PrefillProgress & progress) {
     llama_context_params params = llama_context_default_params();
+    const std::string spec_type = string_value(request, "specType");
+    const bool speculative = !spec_type.empty() && spec_type != "none";
     auto integer = [&](const char * key, int64_t minimum) {
         const auto & value = required(request, key);
         if (!value.is_number_integer()) throw std::invalid_argument(std::string(key) + " 必须是整数");
@@ -132,6 +147,8 @@ llama_context_params context_parameters(const common_json & request, PrefillProg
     };
     params.n_ctx = static_cast<uint32_t>(integer("contextSize", 0));
     params.n_batch = static_cast<uint32_t>(integer("batchSize", 1));
+    // 推测解码一次批次需容纳 id_last + 最多 3 个草稿 token。
+    if (speculative) params.n_batch = std::max<int32_t>(params.n_batch, 4);
     params.n_ubatch = params.n_batch;
     params.n_threads = integer("threads", 1);
     params.n_threads_batch = params.n_threads;
@@ -171,11 +188,41 @@ std::vector<std::string> string_array(const common_json & object, const char * k
     return result;
 }
 
+common_json spec_types_json(const std::vector<common_speculative_type> & types) {
+    common_json result = common_json::array();
+    for (common_speculative_type type : types) {
+        if (type != COMMON_SPECULATIVE_TYPE_NONE) result.push_back(common_speculative_type_to_str(type));
+    }
+    return result;
+}
+
+// 探测可用草稿模式：目标模型内置 MTP 层 + 草稿 GGUF 元数据声明的类型。
+common_json detect_spec_types(const std::string & model_path, const std::string & draft_path) {
+    std::vector<common_speculative_type> types;
+    if (!draft_path.empty()) {
+        for (common_speculative_type type : common_speculative_types_from_gguf(draft_path)) {
+            if (std::find(types.begin(), types.end(), type) == types.end()) types.push_back(type);
+        }
+    } else if (!model_path.empty()) {
+        // MTP 使用目标模型自身的 nextn 层，不需要草稿 GGUF。
+        llama_model_params params = llama_model_default_params();
+        params.no_alloc = true;
+        params.load_mode = LLAMA_LOAD_MODE_NONE;
+        owned<llama_model, llama_model_free> model(
+                llama_model_load_from_file(model_path.c_str(), params), llama_model_free);
+        if (model && llama_model_n_layer_nextn(model.get()) > 0) {
+            types.push_back(COMMON_SPECULATIVE_TYPE_DRAFT_MTP);
+        }
+    }
+    return spec_types_json(types);
+}
+
 int evaluate_text(Engine & runtime, const std::string & prompt) {
     runtime.progress.preparing("context_prepare");
     const llama_vocab * vocab = llama_model_get_vocab(runtime.model);
     std::vector<llama_token> tokens = common_tokenize(vocab, prompt, true, true);
     if (tokens.empty()) throw std::runtime_error("提示词分词结果为空");
+    if (runtime.spec) runtime.prompt_tokens = tokens;
     runtime.progress.context.total = static_cast<int64_t>(tokens.size());
     runtime.progress.select_chunk(false, tokens.size());
     size_t offset = 0;
@@ -415,6 +462,141 @@ size_t safe_output_end(const std::string & text, const std::vector<std::string> 
     return end;
 }
 
+// 缓冲已接受的 token，逐 token 做 UTF-8 边界、stop 字符串与流式输出处理，
+// 与逐 token 路径共用同一套 OutputStream 语义。
+bool emit_spec_token(llama_token token, const llama_vocab * vocab,
+                     std::string & output, const std::vector<std::string> & stops,
+                     OutputStream & stream, int & completion_tokens, std::string & finish_reason) {
+    if (llama_vocab_is_eog(vocab, token)) {
+        finish_reason = "stop";
+        return false;
+    }
+    output += common_token_to_piece(vocab, token, true);
+    completion_tokens++;
+    for (const auto & stop : stops) {
+        if (!stop.empty()) {
+            const size_t at = output.find(stop);
+            if (at != std::string::npos) {
+                output.resize(at);
+                finish_reason = "stop";
+                return false;
+            }
+        }
+    }
+    size_t end = safe_output_end(output, stops, false);
+    if (end > stream.consumed) stream.update(output.substr(0, end), true);
+    return true;
+}
+
+std::string generate_speculative(Engine & runtime, common_params_sampling & params,
+                                 int32_t max_tokens, const std::vector<std::string> & stops,
+                                 int & completion_tokens, OutputStream & stream, std::string & finish_reason) {
+    const llama_vocab * vocab = llama_model_get_vocab(runtime.model);
+    owned<common_sampler, common_sampler_free> sampler(
+            common_sampler_init(runtime.model, params), common_sampler_free);
+    if (!sampler) throw std::runtime_error("Sampler initialization failed");
+    const llama_seq_id seq = 0;
+    const llama_tokens & prompt = runtime.prompt_tokens;
+    if (prompt.empty()) throw std::runtime_error("推测解码缺少提示词 token");
+
+    // 提示词已由 evaluate_text 在目标上下文评估完毕；把同一批次喂给 spec 实现。
+    common_batch batch_prompt(runtime.context);
+    for (size_t i = 0; i + 1 < prompt.size(); ++i) batch_prompt.add(prompt[i], static_cast<llama_pos>(i), seq, false);
+    if (batch_prompt.size() > 0) {
+        if (!common_speculative_process(runtime.spec.get(), batch_prompt)) {
+            throw std::runtime_error("推测解码提示词处理失败");
+        }
+    }
+    llama_tokens prompt_tgt(prompt.begin(), prompt.end() - 1);
+    common_speculative_begin(runtime.spec.get(), seq, prompt_tgt);
+
+    llama_token id_last = prompt.back();
+    llama_pos n_past = static_cast<llama_pos>(prompt.size() - 1);
+    common_batch batch_tgt(runtime.context);
+    llama_tokens draft;
+    common_prompt_checkpoint ckpt;
+    const bool use_ckpt = common_context_can_seq_rm(runtime.context) == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
+    llama_context * draft_context = runtime.spec_init ? runtime.spec_init->context() : nullptr;
+
+    std::string output;
+    completion_tokens = 0;
+    finish_reason = "length";
+    int32_t emitted = 0;
+    while (max_tokens < 0 || emitted < max_tokens) {
+        runtime.progress.check_cancelled();
+        if (draft.empty()) {
+            ckpt.update_pos(prompt_tgt.size(),
+                    llama_memory_seq_pos_min(llama_get_memory(runtime.context), seq),
+                    llama_memory_seq_pos_max(llama_get_memory(runtime.context), seq));
+            int n_draft_max = static_cast<int>(llama_n_ctx(runtime.context)) - static_cast<int>(n_past) - 2;
+            if (max_tokens >= 0) n_draft_max = std::min(n_draft_max, max_tokens - emitted - 1);
+            n_draft_max = std::max(n_draft_max, 0);
+            common_speculative_get_draft_params(runtime.spec.get(), seq) = {
+                    /* .drafting = */ true,
+                    /* .n_max    = */ n_draft_max,
+                    /* .pos0     = */ n_past,
+                    /* .id_last  = */ id_last,
+                    /* .prompt   = */ &prompt_tgt,
+                    /* .result   = */ &draft,
+            };
+            common_speculative_draft(runtime.spec.get());
+            if (!draft.empty() && use_ckpt) ckpt.update_tgt(runtime.context, seq, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+            if (draft_context != nullptr) {
+                llama_memory_seq_rm(llama_get_memory(draft_context), seq, ckpt.pos_max + 1, -1);
+            }
+        }
+        batch_tgt.clear();
+        batch_tgt.add(id_last, n_past++, seq, true);
+        for (size_t i = 0; i < draft.size(); ++i) batch_tgt.add(draft[i], n_past + static_cast<llama_pos>(i), seq, true);
+        if (llama_process(runtime.context, LLAMA_PROCESS_TYPE_DECODE, batch_tgt.get()) != 0) {
+            throw std::runtime_error("推测解码目标模型评估失败");
+        }
+        if (!common_speculative_process(runtime.spec.get(), batch_tgt)) {
+            throw std::runtime_error("推测解码批次处理失败");
+        }
+        common_sampler_ptr saved;
+        if (use_ckpt) saved.reset(common_sampler_clone(sampler.get()));
+        const size_t drafted = draft.size();
+        std::vector<llama_token> ids = common_sampler_sample_and_accept_n(sampler.get(), runtime.context, draft);
+        if (ids.empty()) throw std::runtime_error("推测解码采样结果为空");
+        if (use_ckpt && ids.size() - 1 < drafted) {
+            draft = ids;
+            if (!ckpt.load_tgt(runtime.context, seq, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY)) {
+                throw std::runtime_error("推测解码检查点恢复失败");
+            }
+            llama_memory_seq_rm(llama_get_memory(runtime.context), seq, ckpt.pos_max + 1, -1);
+            if (draft_context != nullptr) {
+                if (!ckpt.load_dft(draft_context, seq, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY)) {
+                    throw std::runtime_error("草稿检查点恢复失败");
+                }
+                llama_memory_seq_rm(llama_get_memory(draft_context), seq, ckpt.pos_max + 1, -1);
+            }
+            prompt_tgt.resize(ckpt.n_tokens);
+            sampler = std::move(saved);
+            n_past = static_cast<llama_pos>(prompt_tgt.size());
+            continue;
+        }
+        common_speculative_accept(runtime.spec.get(), seq, static_cast<uint16_t>(ids.size() - 1));
+        n_past += static_cast<llama_pos>(ids.size() - 1);
+        for (size_t i = 0; i < ids.size(); ++i) {
+            prompt_tgt.push_back(id_last);
+            id_last = ids[i];
+            if (!emit_spec_token(id_last, vocab, output, stops, stream, completion_tokens, finish_reason)) break;
+            emitted++;
+            if (max_tokens >= 0 && emitted >= max_tokens) break;
+        }
+        draft.clear();
+        llama_memory_seq_rm(llama_get_memory(runtime.context), seq, n_past, -1);
+        if (draft_context != nullptr) llama_memory_seq_rm(llama_get_memory(draft_context), seq, n_past, -1);
+        if (finish_reason == "stop" || (max_tokens >= 0 && emitted >= max_tokens)) break;
+    }
+    safe_output_end(output, stops, true);
+    runtime.progress.check_cancelled();
+    stream.update(output, false);
+    if (finish_reason == "stop" && !stream.message.tool_calls.empty()) finish_reason = "tool_calls";
+    return output;
+}
+
 std::string generate(Engine & runtime, common_params_sampling & params,
                      int32_t max_tokens, const std::vector<std::string> & stops,
                      int & completion_tokens, OutputStream & stream, std::string & finish_reason) {
@@ -515,10 +697,48 @@ extern "C" LOCALCORE_EXPORT int localcore_core_load_model(
         }
         runtime.templates = common_chat_templates_init(
                 runtime.model, string_value(request, "chatTemplate"));
+        const std::string draft_path = string_value(request, "draftPath");
+        const std::string spec_type = string_value(request, "specType");
+        common_json detected = detect_spec_types(draft_path.empty() ? model_path : "", draft_path);
+        bool spec_ready = false;
+        if (!spec_type.empty() && spec_type != "none") {
+            const auto requested = common_speculative_types_from_names({spec_type});
+            if (requested.empty() || requested.front() == COMMON_SPECULATIVE_TYPE_NONE) {
+                throw std::runtime_error("未知草稿模式: " + spec_type);
+            }
+            bool supported = false;
+            for (const auto & item : detected) {
+                if (item.get<std::string>() == spec_type) { supported = true; break; }
+            }
+            if (!supported) throw std::runtime_error("模型不支持草稿模式: " + spec_type);
+            common_params spec_params;
+            spec_params.n_ctx = static_cast<int32_t>(context_params.n_ctx);
+            spec_params.n_batch = static_cast<int32_t>(context_params.n_batch);
+            spec_params.n_ubatch = static_cast<int32_t>(context_params.n_ubatch);
+            spec_params.n_parallel = 1;
+            spec_params.cpuparams.n_threads = context_params.n_threads;
+            spec_params.cpuparams_batch.n_threads = context_params.n_threads_batch;
+            spec_params.speculative.types = requested;
+            if (!draft_path.empty()) spec_params.speculative.draft.mparams.path = draft_path;
+            spec_params.speculative.draft.n_max = 3;
+            runtime.spec_init = common_speculative_init_from_params(spec_params, runtime.model, runtime.context);
+            llama_context * draft_context = runtime.spec_init ? runtime.spec_init->context() : nullptr;
+            if (draft_context == nullptr) throw std::runtime_error("草稿模型初始化失败: " + spec_type);
+            if (!draft_path.empty() && !common_speculative_are_compatible(runtime.model, llama_get_model(draft_context))) {
+                throw std::runtime_error("草稿模型与主模型词表不兼容");
+            }
+            spec_params.speculative.draft.ctx_tgt = runtime.context;
+            spec_params.speculative.draft.ctx_dft = draft_context;
+            runtime.spec.reset(common_speculative_init(spec_params.speculative, 1));
+            if (!runtime.spec) throw std::runtime_error("推测解码初始化失败: " + spec_type);
+            spec_ready = true;
+        }
         common_json result = common_json::object({
                 {"version", localcore_core_version()},
                 {"abi", LOCALCORE_CORE_ABI_VERSION},
                 {"vision", runtime.vision != nullptr},
+                {"specTypes", detected},
+                {"specType", spec_ready ? spec_type : std::string("none")},
         });
         set_string(result_json, result.dump());
         if (error != nullptr) *error = nullptr;
@@ -557,6 +777,7 @@ extern "C" LOCALCORE_EXPORT int localcore_core_estimate_memory(
             cache += entry.second.context;
             compute += entry.second.compute;
         }
+        const std::string draft_path = string_value(request, "draftPath");
         const std::string mmproj_path = string_value(request, "mmprojPath");
         if (!mmproj_path.empty()) {
             const auto memory = mtmd_get_memory_usage(mmproj_path.c_str(),
@@ -573,6 +794,7 @@ extern "C" LOCALCORE_EXPORT int localcore_core_estimate_memory(
                 {"batchSize", llama_n_batch(context.get())},
                 {"microBatchSize", llama_n_ubatch(context.get())},
                 {"hasMmproj", !mmproj_path.empty()},
+                {"specTypes", detect_spec_types(draft_path.empty() ? path : "", draft_path)},
         });
         set_string(result_json, result.dump());
         return 0;
@@ -679,7 +901,9 @@ static int infer_impl(void * instance, const char * request_json, localcore_toke
         runtime.progress.stop();
         int completion_tokens = 0;
         std::string finish_reason;
-        std::string text = generate(runtime, params, max_tokens, stops, completion_tokens, stream, finish_reason);
+        std::string text = runtime.spec
+                ? generate_speculative(runtime, params, max_tokens, stops, completion_tokens, stream, finish_reason)
+                : generate(runtime, params, max_tokens, stops, completion_tokens, stream, finish_reason);
         auto result = make_result(prompt_tokens, completion_tokens, text, chat_pointer == nullptr ? nullptr : &stream.message);
         result["finishReason"] = finish_reason;
         std::fprintf(stderr, "LocalCore request=%s finish=%s promptTokens=%d completionTokens=%d\n",
