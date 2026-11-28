@@ -6,6 +6,8 @@
 #include "json.h"
 #include "llama.h"
 #include "llama-ext.h"
+#include "gguf.h"
+#include "ggml-cpp.h"
 #include "mtmd-helper.h"
 #include "mtmd.h"
 #include "sampling.h"
@@ -196,6 +198,27 @@ common_json spec_types_json(const std::vector<common_speculative_type> & types) 
     return result;
 }
 
+// 主模型内置 MTP 是否真正可用：n_layer_nextn>0 只表示元数据声明了 MTP 层，
+// 量化/拆分 GGUF 可能没有把 nextn 权重打进去（llama.cpp 会以 TENSOR_SKIP 加载）。
+// 此时上报 MTP 会在 graph_mtp 构建时触发 GGML_ASSERT 直接 abort。
+// 与上游 common_speculative_types_from_gguf 一致，直接验证 eh_proj 张量存在。
+bool model_mtp_tensors_present(const std::string & model_path) {
+    if (model_path.empty()) return false;
+    gguf_init_params gguf_params = {/* .no_alloc = */ true, /* .ctx = */ nullptr};
+    gguf_context_ptr gguf(gguf_init_from_file(model_path.c_str(), gguf_params));
+    if (!gguf) return false;
+    const int64_t arch_id = gguf_find_key(gguf.get(), "general.architecture");
+    if (arch_id < 0 || gguf_get_kv_type(gguf.get(), arch_id) != GGUF_TYPE_STRING) return false;
+    const std::string arch = gguf_get_val_str(gguf.get(), arch_id);
+    const int64_t block_count_id = gguf_find_key(gguf.get(), (arch + ".block_count").c_str());
+    if (block_count_id < 0) return false;
+    const uint32_t block_count = gguf_get_val_u32(gguf.get(), block_count_id);
+    if (block_count == 0) return false;
+    // MTP 块是最后一块，索引 block_count-1，与上游 common_speculative_types_from_gguf 一致。
+    const std::string tensor = "blk." + std::to_string(block_count - 1) + ".nextn.eh_proj.weight";
+    return gguf_find_tensor(gguf.get(), tensor.c_str()) >= 0;
+}
+
 // 探测可用草稿模式：目标模型内置 MTP 层 + 草稿 GGUF 元数据声明的类型。
 // loaded 非空时直接复用已加载的模型。冷启动时 load_model 已经完整读取过主模型
 // GGUF，再以 no_alloc 打开一遍等于重复解析整个张量头，是纯开销；只有预加载
@@ -204,7 +227,7 @@ common_json detect_spec_types(const std::string & model_path, const std::string 
                               llama_model * loaded = nullptr) {
     std::vector<common_speculative_type> types;
     if (loaded != nullptr) {
-        if (llama_model_n_layer_nextn(loaded) > 0) {
+        if (llama_model_n_layer_nextn(loaded) > 0 && model_mtp_tensors_present(model_path)) {
             types.push_back(COMMON_SPECULATIVE_TYPE_DRAFT_MTP);
         }
     } else if (!model_path.empty()) {
@@ -213,7 +236,7 @@ common_json detect_spec_types(const std::string & model_path, const std::string 
         params.load_mode = LLAMA_LOAD_MODE_NONE;
         owned<llama_model, llama_model_free> model(
                 llama_model_load_from_file(model_path.c_str(), params), llama_model_free);
-        if (model && llama_model_n_layer_nextn(model.get()) > 0) {
+        if (model && llama_model_n_layer_nextn(model.get()) > 0 && model_mtp_tensors_present(model_path)) {
             types.push_back(COMMON_SPECULATIVE_TYPE_DRAFT_MTP);
         }
     }
