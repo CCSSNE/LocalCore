@@ -1,4 +1,4 @@
-// Build-time generator: extracts the REAL parsing/validation source into a TS module.
+// Build-time generator: extracts ONLY the source an agent needs to WRITE hot-control JSON.
 // No hand-written summaries. Any source change is reflected after `node scripts/gen-hot-reference.mjs`.
 import {readFileSync, writeFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
@@ -54,23 +54,33 @@ function extractType(src, anchor, label) {
   return block.join('\n');
 }
 
+// Extract the DEFAULT_KEYS declaration (multi-line Arrays.asList) verbatim.
+function extractDefaultKeys(src) {
+  const lines = src.split('\n');
+  const start = lines.findIndex(line => line.includes('DEFAULT_KEYS ='));
+  if (start < 0) throw new Error('[gen-hot-reference] DEFAULT_KEYS not found');
+  const block = [];
+  for (let i = start; i < lines.length; i++) {
+    block.push(lines[i]);
+    if (lines[i].includes(')));')) break;
+  }
+  return block.join('\n');
+}
+
 const app = read('App.tsx');
 const java = read('android/app/src/main/java/com/localcore/config/HotSettings.java');
 const runtime = read('android/app/src/main/java/com/localcore/runtime/RuntimeManager.java');
 const example = read('配置示例.txt');
 
 const sections = [
-  ['App.tsx :: HotControl', extractType(app, 'type HotControl =', 'HotControl')],
-  ['App.tsx :: parseHotDefinitions', extractBlock(app, 'const parseHotDefinitions =', 'parseHotDefinitions')],
-  ['App.tsx :: hotControlValueValid', extractBlock(app, 'const hotControlValueValid =', 'hotControlValueValid')],
-  ['App.tsx :: mappedHotParams', extractBlock(app, 'const mappedHotParams =', 'mappedHotParams')],
-  ['HotSettings.java :: 保存校验（全文）', java],
-  ['RuntimeManager.java :: requestKey', extractBlock(runtime, 'private static String requestKey(', 'requestKey')],
-  ['配置示例.txt :: 真实示例', example],
+  ['App.tsx :: HotControl 控件 JSON 结构', extractType(app, 'type HotControl =', 'HotControl')],
+  ['HotSettings.java :: DEFAULT_KEYS 禁止自定义的默认参数键', extractDefaultKeys(java)],
+  ['RuntimeManager.java :: requestKey 参数名别名', extractBlock(runtime, 'private static String requestKey(', 'requestKey')],
+  ['配置示例.txt :: 三种控件真实 JSON 示例', example],
 ];
 
 const header = [
-  '// 热设置 JSON 解析参考 — 构建时从真实源码自动提取，禁止手工编辑。',
+  '// 热设置控件 JSON 编写参考 — 构建时从真实源码自动提取，禁止手工编辑。',
   '// 生成入口：scripts/gen-hot-reference.mjs；每个 section 标题后为源码原文。',
   '// 源码变动后重新编译 APK 即同步；本文件由 package.json build:android:release 自动刷新。',
   '',
