@@ -547,6 +547,14 @@ class BackendModule(private val reactContext: ReactApplicationContext) :
   }
 
   @ReactMethod
+  fun importPair(uriString: String, modelId: String, promise: Promise) {
+    runAsync(promise, "IMPORT_PAIR_FAILED") {
+      application.graph.exchange.importPair(Uri.parse(uriString), modelId)
+      null
+    }
+  }
+
+  @ReactMethod
   fun importMmproj(uriString: String, modelId: String, promise: Promise) {
     runAsync(promise, "IMPORT_MMPROJ_FAILED") {
       application.graph.exchange.importMmproj(Uri.parse(uriString), modelId)

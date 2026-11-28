@@ -193,6 +193,25 @@ public final class LocalExchange {
         events.info("resource", "模型下载源已切换为 " + sourceId);
     }
 
+    // 单一配对入口：读 GGUF general.architecture 判断类型。
+    // clip = 视觉塔(投影)，其余 LLM 架构 = 草稿模型。MMPROJ 与草稿天然互斥。
+    public void importPair(Uri uri, String modelId) throws Exception {
+        String architecture;
+        try (InputStream input = open(uri)) {
+            architecture = com.localcore.io.GgufMeta.architecture(input, displayName(uri));
+        }
+        if (architecture == null || architecture.trim().isEmpty()) {
+            throw new IllegalArgumentException("GGUF 缺少 general.architecture，无法判断配对类型");
+        }
+        if ("clip".equalsIgnoreCase(architecture.trim())) {
+            importMmproj(uri, modelId);
+            events.info("resource", "配对识别 " + architecture + " => 视觉塔 " + modelId);
+        } else {
+            importDraft(uri, modelId);
+            events.info("resource", "配对识别 " + architecture + " => 草稿模型 " + modelId);
+        }
+    }
+
     public void importMmproj(Uri uri, String modelId) throws Exception {
         String name = displayName(uri);
         String resourceId = uniqueResourceId("local.mmproj." + sanitize(stripSuffix(name, ".gguf")));
@@ -225,8 +244,10 @@ public final class LocalExchange {
         upsertResource(next, descriptor);
         JSONObject model = modelById(next, modelId);
         model.put("draft", resourceId);
+        // 不写 specType：核心探测到草稿能力后默认启用。若此前显式关闭过则清除，
+        // 使新配对的草稿立即生效。
         JSONObject load = model.optJSONObject("load");
-        if (load != null) load.put("specType", "none");
+        if (load != null) load.remove("specType");
         config.activate(next.toString());
         events.info("resource", "草稿模型已配对 " + modelId + " <- " + resourceId);
     }

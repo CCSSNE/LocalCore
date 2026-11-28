@@ -1713,28 +1713,14 @@ export default function App() {
               disabled={!!busy}
               onPress={() =>
                 run(
-                  '配对MMPROJ',
-                  pickAnd('选择MMPROJ文件', uri => Backend.importMmproj(uri, model.id)),
+                  '配对',
+                  pickAnd('选择配对文件（视觉塔/草稿）', uri => Backend.importPair(uri, model.id)),
                   () => {
                     fetchModels();
                   },
                 )
               }>
               <Text>配对</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.btn}
-              disabled={!!busy}
-              onPress={() =>
-                run(
-                  '配对草稿',
-                  pickAnd('选择草稿模型文件', uri => Backend.importDraft(uri, model.id)),
-                  () => {
-                    fetchModels();
-                  },
-                )
-              }>
-              <Text>配草稿</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={styles.btn}

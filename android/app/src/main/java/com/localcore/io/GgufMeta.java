@@ -32,6 +32,28 @@ public final class GgufMeta {
         return parseChatTemplate(input, name);
     }
 
+    // 只读 GGUF 头部的 general.architecture，用于配对时区分视觉塔(clip)与草稿模型。
+    public static String architecture(InputStream stream, String name) throws IOException {
+        DataInputStream input = stream instanceof DataInputStream ? (DataInputStream) stream
+                : new DataInputStream(stream instanceof BufferedInputStream ? stream
+                        : new BufferedInputStream(stream, 1 << 16));
+        byte[] magic = new byte[4];
+        input.readFully(magic);
+        if (magic[0] != 'G' || magic[1] != 'G' || magic[2] != 'U' || magic[3] != 'F') {
+            throw new IOException("不是 GGUF 文件: " + name);
+        }
+        readU32(input);
+        readU64(input);
+        long pairs = readU64(input);
+        for (long i = 0; i < pairs; i++) {
+            String key = readString(input);
+            int type = (int) readU32(input);
+            if (GENERAL_ARCHITECTURE.equals(key) && type == TYPE_STRING) return readString(input);
+            skipValue(input, type);
+        }
+        return null;
+    }
+
     private static String parseChatTemplate(DataInputStream input, String name) throws IOException {
             byte[] magic = new byte[4];
             input.readFully(magic);
