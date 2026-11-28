@@ -350,8 +350,12 @@ public final class RuntimeManager {
                 JSONObject targetConfig = findModel(targetModel);
                 boolean configChanged = !modelConfigIdentity(targetConfig).equals(loadedConfigIdentity);
                 if (!targetModel.equals(loadedModelId) || state().phase == RuntimeState.Phase.ERROR || configChanged) {
+                    // 冷启动加载没有 token 级进度，必须显式发阶段，否则 JS 侧在
+                    // 首个 core progress 事件前完全静默，用户误以为是预填充卡住。
+                    stage(stages, "模型加载中(" + targetModel + ")");
                     events.info("runtime", requestId + " 加载目标模型=" + targetModel + " configChanged=" + configChanged);
                     loadModel(targetModel);
+                    stage(stages, "模型加载完成，准备推理");
                     checkRequestInterrupted();
                 }
             }

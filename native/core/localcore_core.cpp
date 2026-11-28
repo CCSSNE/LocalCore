@@ -197,10 +197,17 @@ common_json spec_types_json(const std::vector<common_speculative_type> & types) 
 }
 
 // 探测可用草稿模式：目标模型内置 MTP 层 + 草稿 GGUF 元数据声明的类型。
-common_json detect_spec_types(const std::string & model_path, const std::string & draft_path) {
+// loaded 非空时直接复用已加载的模型。冷启动时 load_model 已经完整读取过主模型
+// GGUF，再以 no_alloc 打开一遍等于重复解析整个张量头，是纯开销；只有预加载
+// 估算（没有已加载模型）才走文件探测路径。
+common_json detect_spec_types(const std::string & model_path, const std::string & draft_path,
+                              llama_model * loaded = nullptr) {
     std::vector<common_speculative_type> types;
-    if (!model_path.empty()) {
-        // MTP 使用目标模型自身的 nextn 层，不需要草稿 GGUF。
+    if (loaded != nullptr) {
+        if (llama_model_n_layer_nextn(loaded) > 0) {
+            types.push_back(COMMON_SPECULATIVE_TYPE_DRAFT_MTP);
+        }
+    } else if (!model_path.empty()) {
         llama_model_params params = llama_model_default_params();
         params.no_alloc = true;
         params.load_mode = LLAMA_LOAD_MODE_NONE;
@@ -699,7 +706,8 @@ extern "C" LOCALCORE_EXPORT int localcore_core_load_model(
                 runtime.model, string_value(request, "chatTemplate"));
         const std::string draft_path = string_value(request, "draftPath");
         const std::string spec_type = string_value(request, "specType");
-        common_json detected = detect_spec_types(model_path, draft_path);
+        // 复用刚加载好的 runtime.model：避免冷启动时为探测 MTP 再读一遍 GGUF。
+        common_json detected = detect_spec_types(model_path, draft_path, runtime.model);
         bool spec_ready = false;
         if (!spec_type.empty() && spec_type != "none") {
             const auto requested = common_speculative_types_from_names({spec_type});
@@ -874,7 +882,11 @@ static int infer_impl(void * instance, const char * request_json, localcore_toke
         // parsing templates or starting any compute, even if no token is emitted.
         runtime.progress.preparing("request_prepare");
         common_json request = common_json::parse(request_json == nullptr ? "" : request_json);
-        llama_memory_clear(llama_get_memory(runtime.context), true);
+        // data=false 只重置 cell 元数据（pos/seq_id），新解码会覆盖旧 KV 数据。
+        // data=true 会 ggml_backend_buffer_clear 清零整个 KV buffer：大 context
+        // 下是数 GB memset，落在首字前的静默期，正是冷启动慢且无进度的根因。
+        // 上游 llama.android 示例同样使用 false。
+        llama_memory_clear(llama_get_memory(runtime.context), false);
         std::string kind = string_value(request, "type");
         common_chat_params chat;
         common_chat_params * chat_pointer = nullptr;

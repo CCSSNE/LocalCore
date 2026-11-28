@@ -830,6 +830,7 @@ export default function App() {
       if (!phase) return;
       const done = Number(event?.done ?? 0);
       const total = Number(event?.total ?? 0);
+      if (progressT0.current === 0) progressT0.current = Date.now();
       latestProgress.current = {phase, done, total, elapsedMs: Number(event?.elapsedMs ?? 0), receivedAt: Date.now()};
       progressStarted.current = true;
     });
@@ -1076,7 +1077,8 @@ export default function App() {
     prefillComplete.current = false;
     progressStarted.current = false;
     latestProgress.current = null;
-    progressT0.current = Date.now();
+    // 从第一个 core progress 事件起算，避免把模型冷加载静默期算进预填充耗时。
+    progressT0.current = 0;
     const label = '聊天推理';
     setBusy(label);
     push('info', '>> ' + label + '：' + prompt + (images.length > 0 ? ` [${images.length}张图片]` : ''));
