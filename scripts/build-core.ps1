@@ -2,7 +2,7 @@ param(
     [string]$LlamaTag = 'v1.1.0',
     [string]$LlamaCommit = '171527522610996f5f0acf12334e185156ca8f44',
     [string]$LlamaTarballSha256 = '370603b8d973f4c02cd68ff2b815859c0f71878a57075cf2758015ceb7fc7990',
-    [string]$CoreVersion = '1.1.0-localcore.19',
+    [string]$CoreVersion = '1.1.0-localcore.20',
     [string[]]$Abis = @('arm64-v8a', 'x86_64'),
     [int]$Parallel = 4
 )

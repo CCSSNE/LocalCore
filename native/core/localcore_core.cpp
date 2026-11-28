@@ -253,7 +253,12 @@ int evaluate_text(Engine & runtime, const std::string & prompt) {
     const llama_vocab * vocab = llama_model_get_vocab(runtime.model);
     std::vector<llama_token> tokens = common_tokenize(vocab, prompt, true, true);
     if (tokens.empty()) throw std::runtime_error("提示词分词结果为空");
-    if (runtime.spec) runtime.prompt_tokens = tokens;
+    if (runtime.spec) {
+        // 推测解码由 generate_speculative 按上游方式评估提示词（llama_process +
+        // common_speculative_process），这里只分词，避免双重评估导致 MTP 状态错位。
+        runtime.prompt_tokens = tokens;
+        return static_cast<int>(tokens.size());
+    }
     runtime.progress.context.total = static_cast<int64_t>(tokens.size());
     runtime.progress.select_chunk(false, tokens.size());
     size_t offset = 0;
@@ -529,13 +534,22 @@ std::string generate_speculative(Engine & runtime, common_params_sampling & para
     const llama_tokens & prompt = runtime.prompt_tokens;
     if (prompt.empty()) throw std::runtime_error("推测解码缺少提示词 token");
 
-    // 提示词已由 evaluate_text 在目标上下文评估完毕；把同一批次喂给 spec 实现。
+    // 按上游 speculative-simple 流程评估提示词：末尾 token 单独留给首个 decode，
+    // 且必须用 llama_process(DECODE) 让 MTP 拿到目标模型正确的 hidden-state 行。
+    runtime.progress.preparing("context_prepare");
+    // 末尾 token 留给首个 decode，不计入预填充，与上游提示词批次一致。
+    runtime.progress.context.total = static_cast<int64_t>(prompt.size() - 1);
+    runtime.progress.select_chunk(false, prompt.size() - 1);
     common_batch batch_prompt(runtime.context);
     for (size_t i = 0; i + 1 < prompt.size(); ++i) batch_prompt.add(prompt[i], static_cast<llama_pos>(i), seq, false);
     if (batch_prompt.size() > 0) {
+        if (llama_process(runtime.context, LLAMA_PROCESS_TYPE_DECODE, batch_prompt.get()) < 0) {
+            throw std::runtime_error("推测解码提示词评估失败");
+        }
         if (!common_speculative_process(runtime.spec.get(), batch_prompt)) {
             throw std::runtime_error("推测解码提示词处理失败");
         }
+        runtime.progress.finish_chunk();
     }
     llama_tokens prompt_tgt(prompt.begin(), prompt.end() - 1);
     common_speculative_begin(runtime.spec.get(), seq, prompt_tgt);
@@ -578,7 +592,9 @@ std::string generate_speculative(Engine & runtime, common_params_sampling & para
         batch_tgt.clear();
         batch_tgt.add(id_last, n_past++, seq, true);
         for (size_t i = 0; i < draft.size(); ++i) batch_tgt.add(draft[i], n_past + static_cast<llama_pos>(i), seq, true);
-        if (llama_process(runtime.context, LLAMA_PROCESS_TYPE_DECODE, batch_tgt.get()) != 0) {
+        // llama_process 正数只是警告（如无 KV slot），上游 speculative-simple 同样
+        // 不因其非零就中止；-1 及以下才是致命错误。
+        if (llama_process(runtime.context, LLAMA_PROCESS_TYPE_DECODE, batch_tgt.get()) < 0) {
             throw std::runtime_error("推测解码目标模型评估失败");
         }
         if (!common_speculative_process(runtime.spec.get(), batch_tgt)) {
@@ -945,13 +961,13 @@ static int infer_impl(void * instance, const char * request_json, localcore_toke
         int prompt_tokens = media_paths.empty()
                 ? evaluate_text(runtime, prompt)
                 : evaluate_media(runtime, prompt, media_paths);
-        runtime.progress.verify_complete();
-        runtime.progress.stop();
         int completion_tokens = 0;
         std::string finish_reason;
         std::string text = runtime.spec
                 ? generate_speculative(runtime, params, max_tokens, stops, completion_tokens, stream, finish_reason)
                 : generate(runtime, params, max_tokens, stops, completion_tokens, stream, finish_reason);
+        runtime.progress.verify_complete();
+        runtime.progress.stop();
         auto result = make_result(prompt_tokens, completion_tokens, text, chat_pointer == nullptr ? nullptr : &stream.message);
         result["finishReason"] = finish_reason;
         std::fprintf(stderr, "LocalCore request=%s finish=%s promptTokens=%d completionTokens=%d\n",
