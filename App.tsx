@@ -2175,8 +2175,9 @@ export default function App() {
         transparent
         animationType="fade"
         onRequestClose={() => setHotHelpOpen(false)}>
-        <Pressable style={styles.settingsMask} onPress={() => setHotHelpOpen(false)}>
-          <Pressable style={styles.helpCard} onPress={e => e.stopPropagation()}>
+        <View style={styles.settingsMask}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setHotHelpOpen(false)} />
+          <View style={styles.helpCard}>
             <Text style={styles.settingsTitle}>热设置 JSON 解析参考</Text>
             <ScrollView style={styles.helpBody}>
               <Text style={styles.helpText} selectable>{HOT_JSON_REFERENCE}</Text>
@@ -2184,8 +2185,8 @@ export default function App() {
             <TouchableOpacity style={[styles.btn, styles.btnLast]} onPress={copyHotJsonReference}>
               <Text>一键复制</Text>
             </TouchableOpacity>
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
 
       {rightOpen ? (
@@ -2291,8 +2292,8 @@ const styles = StyleSheet.create({
   },
   helpBtnText: {color: '#666666', fontSize: 15, fontWeight: 'bold', lineHeight: 17},
   helpCard: {width: '90%', height: '72%', backgroundColor: '#ffffff', borderRadius: 12, padding: 16},
-  helpBody: {flex: 1, marginBottom: 10},
-  helpText: {fontSize: 12, color: '#222222', lineHeight: 18},
+  helpBody: {flex: 1, minHeight: 0, marginBottom: 10},
+  helpText: {fontSize: 12, color: '#222222', lineHeight: 18, includeFontPadding: false},
   settingsInput: {
     borderWidth: 1,
     borderColor: '#dddddd',
