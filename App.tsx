@@ -29,6 +29,40 @@ const HOT_CONTROL_STATE_KEY = 'localcore.hot-control-values.v1';
 const DEFAULT_BUDGET_PX = 100000;
 const EMPTY_HOT_DEFINITION = JSON.stringify({controls: []}, null, 2);
 
+// 打印给 agent 的解析参考：只保留决定 controls JSON 写法的真实函数和校验约束。
+// 同步来源：App.tsx:254-305 / HotSettings.java:16-227 / RuntimeManager.java:443+。
+const HOT_JSON_REFERENCE = [
+  '// hotSettings JSON 解析参考（源码：App.tsx:254-305 / HotSettings.java:16-227 / RuntimeManager.java:443+）',
+  '',
+  'type HotControl =',
+  '  | {id: string; label: string; type: "toggle"; default: "on" | "off";',
+  '     states: {on: {label: string; params: object}; off: {label: string; params: object}}}',
+  '  | {id: string; label: string; type: "select"; default: string;',
+  '     options: Array<{value: string; label: string; params: object}>}',
+  '  | {id: string; label: string; type: "input"; valueType: "number" | "text";',
+  '     default: number | string; bind: {[key: string]: "$value"}}',
+  '',
+  'parseHotDefinitions(text): JSON.parse，根对象必须只有 controls 数组。',
+  'hotControlValueValid(c, v): toggle 仅 on/off；select 必须命中 options[].value；input 按 valueType 校验 number(有限)/text(字符串)。',
+  'mappedHotParams(controls, values): toggle 取 states[value].params；select 取 options.find(v).params；input 把 bind 每个键设为 value。结果合并进热参数。',
+  '',
+  '// HotSettings.java 保存校验（真实约束）',
+  'DEFAULT_KEYS = [max_tokens, maxTokens, temperature, top_p, topP, top_k, topK, seed, stop, system_prompt]  // 自定义控件禁止映射',
+  'requireExactKeys: 字段必须精确匹配，多一个或少一个都报错：',
+  '  根: controls',
+  '  toggle: id,label,type,default,states; states: on,off; state: label,params',
+  '  select: id,label,type,default,options; option: value,label,params',
+  '  input: id,label,type,valueType,default,bind',
+  'id 全局唯一；select value 不可重复且 default 必须在 options 内；params 键全局不可重复；bind 值必须为 "$value"；input default 类型匹配 valueType。',
+  '',
+  '// 参数落地',
+  'RuntimeManager.requestKey: maxTokens -> max_tokens 等；未列出的自定义键直接进推理请求 JSON。',
+  '核心读取示例：enable_thinking, reasoning_format（localcore_core.cpp:261-263）。',
+  '',
+  '// 示例（配置示例.txt）',
+  '{"controls":[{"id":"thinking_mode","label":"思考模式","type":"toggle","default":"off","states":{"on":{"label":"开启","params":{"enable_thinking":true,"reasoning_format":"deepseek"}},"off":{"label":"关闭","params":{"enable_thinking":false,"reasoning_format":"none"}}}}]}',
+].join('\n');
+
 type RouteKey = 'chat' | 'core' | 'model' | 'download' | 'systemPrompt' | 'backend' | 'log';
 
 // 侧边栏顺序按用户要求：后端在日志上面，日志沉底。
@@ -1261,6 +1295,10 @@ export default function App() {
     setExtraHotError(null);
   };
 
+  const printHotJsonReference = () => {
+    push('ok', '=== 热设置 JSON 解析参考（可长按复制）===\n' + HOT_JSON_REFERENCE);
+  };
+
   const saveExtraHotSettings = () => {
     let formatted = '';
     let nextControls: HotControl[] = [];
@@ -2138,7 +2176,12 @@ export default function App() {
         onRequestClose={closeExtraHotSettings}>
         <Pressable style={styles.settingsMask} onPress={closeExtraHotSettings}>
           <Pressable style={styles.extraHotCard} onPress={e => e.stopPropagation()}>
-            <Text style={styles.settingsTitle}>编辑额外热设置定义</Text>
+            <View style={styles.headerBtnRow}>
+              <Text style={styles.settingsTitle}>编辑额外热设置定义</Text>
+              <TouchableOpacity style={styles.helpBtn} onPress={printHotJsonReference}>
+                <Text style={styles.helpBtnText}>?</Text>
+              </TouchableOpacity>
+            </View>
             <TextInput
               value={extraHotDraft}
               onChangeText={setExtraHotDraft}
@@ -2257,6 +2300,11 @@ const styles = StyleSheet.create({
   settingsCard: {width: 280, backgroundColor: '#ffffff', borderRadius: 12, padding: 16},
   extraHotCard: {width: '90%', height: '72%', backgroundColor: '#ffffff', borderRadius: 12, padding: 16},
   settingsTitle: {fontSize: 16, fontWeight: 'bold', color: '#111111', marginBottom: 8},
+  helpBtn: {
+    width: 22, height: 22, borderRadius: 11, borderWidth: 1, borderColor: '#888888',
+    alignItems: 'center', justifyContent: 'center', marginBottom: 8,
+  },
+  helpBtnText: {color: '#666666', fontSize: 14, fontWeight: 'bold', lineHeight: 16},
   settingsInput: {
     borderWidth: 1,
     borderColor: '#dddddd',
