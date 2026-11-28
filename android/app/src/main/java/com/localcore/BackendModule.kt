@@ -555,6 +555,21 @@ class BackendModule(private val reactContext: ReactApplicationContext) :
   }
 
   @ReactMethod
+  fun importDraft(uriString: String, modelId: String, promise: Promise) {
+    runAsync(promise, "IMPORT_DRAFT_FAILED") {
+      application.graph.exchange.importDraft(Uri.parse(uriString), modelId)
+      null
+    }
+  }
+
+  @ReactMethod
+  fun probeSpecTypes(modelId: String, loadJson: String, promise: Promise) {
+    runAsync(promise, "PROBE_SPEC_FAILED") {
+      application.graph.runtime.probeSpecTypes(modelId, loadJson).toString()
+    }
+  }
+
+  @ReactMethod
   fun downloadHfModel(requestJson: String, promise: Promise) {
     runAsync(promise, "DOWNLOAD_HF_MODEL_FAILED") {
       application.graph.exchange.downloadHfModel(requestJson)

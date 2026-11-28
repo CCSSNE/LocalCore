@@ -179,6 +179,22 @@ public final class RuntimeManager {
         }
     }
 
+    public org.json.JSONArray probeSpecTypes(String modelId, String loadJson) {
+        String result = estimateMemory(modelId, loadJson);
+        org.json.JSONArray types = new org.json.JSONArray();
+        try {
+            org.json.JSONObject value = new org.json.JSONObject(result);
+            org.json.JSONArray detected = value.optJSONArray("specTypes");
+            if (detected != null) {
+                for (int i = 0; i < detected.length(); i++) types.put(detected.optString(i));
+            }
+        } catch (Exception error) {
+            events.error("runtime", "解析草稿模式探测结果失败", error);
+            throw asRuntime(error);
+        }
+        return types;
+    }
+
     private ParcelFileDescriptor openExternalModel(String resourceId) throws Exception {
         String uri = findResource(resourceId).optString("externalUri");
         return uri.isEmpty() ? null : ExternalFile.openRegularFile(context.getContentResolver(), Uri.parse(uri));
@@ -193,6 +209,10 @@ public final class RuntimeManager {
         request.put("modelPath", path);
         String mmprojId = model.optString("mmproj");
         if (!mmprojId.isEmpty()) request.put("mmprojPath", resources.installedFile(mmprojId).getAbsolutePath());
+        String draftId = model.optString("draft");
+        if (!draftId.isEmpty()) request.put("draftPath", resources.installedFile(draftId).getAbsolutePath());
+        String specType = load.optString("specType", "none");
+        if (!specType.isEmpty() && !"none".equals(specType)) request.put("specType", specType);
         // Preserve numeric values for the shared core parameter parser; do not truncate drafts in Java.
         request.put("contextSize", load.get("contextSize"));
         request.put("batchSize", load.get("batchSize"));

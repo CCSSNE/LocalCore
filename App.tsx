@@ -356,6 +356,8 @@ export default function App() {
   const [hotInputText, setHotInputText] = useState<Record<string, string>>({});
   const [extraHotOpen, setExtraHotOpen] = useState(false);
   const [hotHelpOpen, setHotHelpOpen] = useState(false);
+  const [specTypes, setSpecTypes] = useState<string[]>([]);
+  const [specType, setSpecType] = useState('none');
   const [extraHotDraft, setExtraHotDraft] = useState(EMPTY_HOT_DEFINITION);
   const [extraHotError, setExtraHotError] = useState<string | null>(null);
   const [coreRt, setCoreRt] = useState<{cuPhase: string | null; cuError: string | null}>({
@@ -1197,6 +1199,16 @@ export default function App() {
         setStOrig({form: {...form}, loadJson: JSON.stringify(root?.load ?? {}), inferenceJson: JSON.stringify(root?.inference ?? {}), tpl, ready: true});
         setTplText(tpl);
         setTplLoading(false);
+        const loadJson = JSON.stringify(root?.load ?? {});
+        Backend.probeSpecTypes(model.id, loadJson)
+          .then((raw: any) => {
+            if (request !== modelSettingsRequest.current) return;
+            const types: string[] = JSON.parse(String(raw ?? '[]'));
+            setSpecTypes(types);
+            const current = String(root?.load?.specType ?? 'none');
+            setSpecType(types.includes(current) ? current : 'none');
+          })
+          .catch((e: any) => push('fail', 'FAIL 探测草稿模式 => ' + (e?.message ?? String(e))));
       })
       .catch((e: any) => {
         if (request !== modelSettingsRequest.current) return;
@@ -1219,6 +1231,7 @@ export default function App() {
       return;
     }
     const finalLoad: Record<string, any> = {...origLoad};
+    finalLoad.specType = specType;
     const fixed: Record<string, string> = {};
     for (const field of LOAD_FIELDS) {
       const value = checkNum(field.label, stForm[field.key] ?? '', field.int);
@@ -1231,6 +1244,7 @@ export default function App() {
     if (Object.keys(fixed).length > 0) setStForm(prev => ({...prev, ...fixed}));
     const dirty =
       LOAD_FIELDS.some(field => String(finalLoad[field.key] ?? '') !== String(stOrig.form[field.key] ?? '')) ||
+      String(origLoad.specType ?? 'none') !== specType ||
       tplText !== stOrig.tpl;
     if (!dirty) return;
     const text = tplText;
@@ -1707,6 +1721,20 @@ export default function App() {
             <TouchableOpacity
               style={styles.btn}
               disabled={!!busy}
+              onPress={() =>
+                run(
+                  '配对草稿',
+                  pickAnd('选择草稿模型文件', uri => Backend.importDraft(uri, model.id)),
+                  () => {
+                    fetchModels();
+                  },
+                )
+              }>
+              <Text>配草稿</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.btn}
+              disabled={!!busy}
               onPress={() => confirmDelete(model)}>
               <Text>删除</Text>
             </TouchableOpacity>
@@ -2065,6 +2093,21 @@ export default function App() {
                     />
                   </View>
                 ))}
+                {specTypes.length > 0 ? (
+                  <View style={{marginTop: 10}}>
+                    <Text style={styles.hint}>草稿模式</Text>
+                    <View style={styles.rowBtns}>
+                      {['none', ...specTypes].map(mode => (
+                        <TouchableOpacity
+                          key={mode}
+                          style={[styles.btn, styles.btnFlex, mode === specType ? styles.btnActive : null]}
+                          onPress={() => setSpecType(mode)}>
+                          <Text>{mode === 'none' ? '无' : mode}</Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  </View>
+                ) : null}
                 <Text style={styles.hint}>聊天模板</Text>
                 <View style={styles.rowBtns}>
                   <TouchableOpacity
@@ -2381,6 +2424,7 @@ const styles = StyleSheet.create({
   btnFlex: {flex: 1, alignItems: 'center'},
   btnLast: {marginRight: 0},
   btnDisabled: {opacity: 0.45},
+  btnActive: {backgroundColor: '#dbeafe', borderColor: '#1a3faa'},
   modelGearBtn: {
     paddingHorizontal: 12,
     paddingVertical: 8,

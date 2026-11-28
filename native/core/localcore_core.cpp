@@ -199,11 +199,7 @@ common_json spec_types_json(const std::vector<common_speculative_type> & types) 
 // 探测可用草稿模式：目标模型内置 MTP 层 + 草稿 GGUF 元数据声明的类型。
 common_json detect_spec_types(const std::string & model_path, const std::string & draft_path) {
     std::vector<common_speculative_type> types;
-    if (!draft_path.empty()) {
-        for (common_speculative_type type : common_speculative_types_from_gguf(draft_path)) {
-            if (std::find(types.begin(), types.end(), type) == types.end()) types.push_back(type);
-        }
-    } else if (!model_path.empty()) {
+    if (!model_path.empty()) {
         // MTP 使用目标模型自身的 nextn 层，不需要草稿 GGUF。
         llama_model_params params = llama_model_default_params();
         params.no_alloc = true;
@@ -212,6 +208,11 @@ common_json detect_spec_types(const std::string & model_path, const std::string 
                 llama_model_load_from_file(model_path.c_str(), params), llama_model_free);
         if (model && llama_model_n_layer_nextn(model.get()) > 0) {
             types.push_back(COMMON_SPECULATIVE_TYPE_DRAFT_MTP);
+        }
+    }
+    if (!draft_path.empty()) {
+        for (common_speculative_type type : common_speculative_types_from_gguf(draft_path)) {
+            if (std::find(types.begin(), types.end(), type) == types.end()) types.push_back(type);
         }
     }
     return spec_types_json(types);
@@ -698,7 +699,7 @@ extern "C" LOCALCORE_EXPORT int localcore_core_load_model(
                 runtime.model, string_value(request, "chatTemplate"));
         const std::string draft_path = string_value(request, "draftPath");
         const std::string spec_type = string_value(request, "specType");
-        common_json detected = detect_spec_types(draft_path.empty() ? model_path : "", draft_path);
+        common_json detected = detect_spec_types(model_path, draft_path);
         bool spec_ready = false;
         if (!spec_type.empty() && spec_type != "none") {
             const auto requested = common_speculative_types_from_names({spec_type});
@@ -793,7 +794,7 @@ extern "C" LOCALCORE_EXPORT int localcore_core_estimate_memory(
                 {"batchSize", llama_n_batch(context.get())},
                 {"microBatchSize", llama_n_ubatch(context.get())},
                 {"hasMmproj", !mmproj_path.empty()},
-                {"specTypes", detect_spec_types(draft_path.empty() ? path : "", draft_path)},
+                {"specTypes", detect_spec_types(path, draft_path)},
         });
         set_string(result_json, result.dump());
         return 0;

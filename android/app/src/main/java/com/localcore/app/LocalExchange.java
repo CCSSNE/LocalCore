@@ -214,6 +214,23 @@ public final class LocalExchange {
         events.info("resource", "多模态投影已配对 " + modelId + " <- " + resourceId);
     }
 
+    public void importDraft(Uri uri, String modelId) throws Exception {
+        String name = displayName(uri);
+        String resourceId = uniqueResourceId("local.draft." + sanitize(stripSuffix(name, ".gguf")));
+        JSONObject descriptor = descriptor(resourceId, "model");
+        try (InputStream input = open(uri)) {
+            resources.importResource(descriptor, input);
+        }
+        JSONObject next = config.current();
+        upsertResource(next, descriptor);
+        JSONObject model = modelById(next, modelId);
+        model.put("draft", resourceId);
+        JSONObject load = model.optJSONObject("load");
+        if (load != null) load.put("specType", "none");
+        config.activate(next.toString());
+        events.info("resource", "草稿模型已配对 " + modelId + " <- " + resourceId);
+    }
+
     public void deleteModel(String modelId) throws Exception {
         JSONObject next = config.current();
         JSONArray models = next.getJSONArray("models");
@@ -230,10 +247,12 @@ public final class LocalExchange {
         Set<String> candidates = new HashSet<>();
         if (!target.optString("resource").isEmpty()) candidates.add(target.optString("resource"));
         if (!target.optString("mmproj").isEmpty()) candidates.add(target.optString("mmproj"));
+        if (!target.optString("draft").isEmpty()) candidates.add(target.optString("draft"));
         for (int i = 0; i < keptModels.length(); i++) {
             JSONObject model = keptModels.getJSONObject(i);
             candidates.remove(model.optString("resource"));
             candidates.remove(model.optString("mmproj"));
+            candidates.remove(model.optString("draft"));
         }
         candidates.remove(CORE_ID);
         // ResourceManager.delete 要求描述符仍在配置中，所以先删文件再更新配置。
@@ -567,6 +586,8 @@ public final class LocalExchange {
         result.put("contextSize", requireInt(load, "contextSize"));
         result.put("batchSize", requireInt(load, "batchSize"));
         result.put("threads", requireInt(load, "threads"));
+        String specType = load.optString("specType", "none");
+        result.put("specType", specType == null || specType.isEmpty() ? "none" : specType);
         return result;
     }
 
