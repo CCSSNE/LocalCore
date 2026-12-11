@@ -1,4 +1,5 @@
 param(
+    [string]$LlamaRepo = 'ggml-org/llama.cpp',
     [string]$LlamaTag = 'v1.1.0',
     [string]$LlamaCommit = '171527522610996f5f0acf12334e185156ca8f44',
     [string]$LlamaTarballSha256 = '370603b8d973f4c02cd68ff2b815859c0f71878a57075cf2758015ceb7fc7990',
@@ -12,8 +13,9 @@ param(
 # convert that stream into terminating errors.
 $ErrorActionPreference = 'Continue'
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$llamaDir = Join-Path $repoRoot '.runtime-build\llama.cpp'
-$tarball = Join-Path $repoRoot ".runtime-build\llama-$LlamaTag.tar.gz"
+$refSlug = if ($LlamaRepo -eq 'ggml-org/llama.cpp') { '' } else { '-' + $LlamaCommit.Substring(0, 7) }
+$llamaDir = Join-Path $repoRoot ".runtime-build\llama.cpp$refSlug"
+$tarball = Join-Path $repoRoot ".runtime-build\llama-$LlamaTag$refSlug.tar.gz"
 $extractRoot = Join-Path $repoRoot '.runtime-build\llama-src'
 $buildRoot = Join-Path $repoRoot '.runtime-build\core'
 $distRoot = Join-Path $repoRoot '.runtime-build\dist'
@@ -48,7 +50,11 @@ if ((Test-Path -LiteralPath $sourceMarker -PathType Leaf) -and (Test-Path -Liter
 $ErrorActionPreference = $savedEap
 
 if (-not $reuse) {
-    $url = "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/refs/tags/$LlamaTag"
+    $url = if ($LlamaRepo -eq 'ggml-org/llama.cpp') {
+        "https://codeload.github.com/$LlamaRepo/tar.gz/refs/tags/$LlamaTag"
+    } else {
+        "https://codeload.github.com/$LlamaRepo/tar.gz/$LlamaCommit"
+    }
     $valid = $false
     if (Test-Path -LiteralPath $tarball -PathType Leaf) {
         $actual = (Get-FileHash -Algorithm SHA256 $tarball).Hash.ToLowerInvariant()
