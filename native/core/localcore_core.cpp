@@ -37,6 +37,16 @@
 #define LOCALCORE_LLAMA_VERSION "unknown"
 #endif
 
+// Android 上 stderr 无处可去，诊断必须走 logcat 才能被 adb 看到。
+#if defined(__ANDROID__)
+#include <android/log.h>
+#define LC_LOG(...)  __android_log_print(ANDROID_LOG_INFO,  "LocalCoreCore", __VA_ARGS__)
+#define LC_ERR(...)  __android_log_print(ANDROID_LOG_ERROR, "LocalCoreCore", __VA_ARGS__)
+#else
+#define LC_LOG(...)  do { std::fprintf(stderr, __VA_ARGS__); std::fputc('\n', stderr); } while (0)
+#define LC_ERR(...)  do { std::fprintf(stderr, __VA_ARGS__); std::fputc('\n', stderr); } while (0)
+#endif
+
 namespace {
 
 template <typename T, void (*Free)(T *)>
@@ -156,6 +166,17 @@ llama_context_params context_parameters(const common_json & request, PrefillProg
     // MTP 的 partial acceptance 依赖 KV cache 预留可删除 sequence slot 做位置回退；
     // n_rs_seq=0 时 seq_rm 无法回退，target logits 与 draft 错位 → 输出 XML 乱码。
     if (speculative) params.n_rs_seq = 3;
+    // 关键：推测解码要在同一批次里取 draft+1 行 logits。留默认值（=n_batch 的上游默认）
+    // 时 balloc 只按每 seq 最后一行分配 output，sample_and_accept_n 取 idx=0..n 会拿到
+    // NULL → common_sampler::set_logits 断言 → SIGABRT。必须显式按上游示例设置上限。
+    if (speculative) {
+        const auto limits = common_speculative_get_output_limits(
+                static_cast<int32_t>(params.n_batch), 1, /* n_draft = */ 3);
+        params.n_outputs_max = static_cast<uint32_t>(limits.total);
+        params.n_outputs_max_per_seq = static_cast<uint32_t>(limits.per_seq);
+        LC_LOG("context_parameters: speculative n_batch=%u n_outputs_max=%d n_outputs_max_per_seq=%d",
+               params.n_batch, limits.total, limits.per_seq);
+    }
     params.n_threads = integer("threads", 1);
     params.n_threads_batch = params.n_threads;
     params.cb_eval_graph = PrefillProgress::Graph::begin;
@@ -594,6 +615,7 @@ std::string generate_speculative(Engine & runtime, common_params_sampling & para
             };
             common_speculative_draft(runtime.spec.get());
             if (!draft.empty() && use_ckpt) ckpt.update_tgt(runtime.context, seq, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+            LC_LOG("speculative: draft=%zu n_past=%d id_last=%d", draft.size(), static_cast<int>(n_past), static_cast<int>(id_last));
             // 恢复草稿检查点后再清理验证区，与官方对齐。
             if (draft_context != nullptr) {
                 if (use_ckpt_dft && !ckpt.load_dft(draft_context, seq, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY)) {
@@ -619,6 +641,16 @@ std::string generate_speculative(Engine & runtime, common_params_sampling & para
         common_sampler_ptr saved;
         if (use_ckpt) saved.reset(common_sampler_clone(sampler.get()));
         const size_t drafted = draft.size();
+        // 采样需要 idx=0..draft.size() 每一行 logits；缺行时上游 set_logits 直接断言 abort，
+        // 这里先探测并给出可读错误，避免进程被 SIGABRT 打死。
+        for (size_t probe = 0; probe <= draft.size(); ++probe) {
+            if (llama_get_logits_ith(runtime.context, static_cast<int32_t>(probe)) == nullptr) {
+                LC_ERR("speculative: 缺少第 %zu 行 logits (draft=%zu, n_past=%d, batch=%zu)",
+                       probe, draft.size(), static_cast<int>(n_past), batch_tgt.size());
+                throw std::runtime_error("推测解码缺少第 " + std::to_string(probe) + " 行 logits（draft="
+                        + std::to_string(draft.size()) + "）：上下文输出行数不足，需按上游设置 n_outputs_max");
+            }
+        }
         std::vector<llama_token> ids = common_sampler_sample_and_accept_n(sampler.get(), runtime.context, draft);
         if (ids.empty()) throw std::runtime_error("推测解码采样结果为空");
         if (use_ckpt && ids.size() - 1 < drafted) {
@@ -817,6 +849,11 @@ extern "C" LOCALCORE_EXPORT int localcore_core_load_model(
             if (!runtime.spec) throw std::runtime_error("推测解码初始化失败: " + spec_type);
             spec_ready = true;
         }
+        LC_LOG("load_model: model=%s ple=%s spec=%s n_ctx=%u n_batch=%u n_ubatch=%u mtp=%d vision=%d",
+               model_path.c_str(), ple_path.empty() ? "-" : ple_path.c_str(),
+               spec_ready ? spec_type.c_str() : "none",
+               llama_n_ctx(runtime.context), llama_n_batch(runtime.context), llama_n_ubatch(runtime.context),
+               (int) model_params.load_mtp, (int) (runtime.vision != nullptr));
         common_json result = common_json::object({
                 {"version", localcore_core_version()},
                 {"abi", LOCALCORE_CORE_ABI_VERSION},
@@ -1003,6 +1040,9 @@ static int infer_impl(void * instance, const char * request_json, localcore_toke
         result["finishReason"] = finish_reason;
         std::fprintf(stderr, "LocalCore request=%s finish=%s promptTokens=%d completionTokens=%d\n",
                 string_value(request, "_requestId", "local").c_str(), finish_reason.c_str(), prompt_tokens, completion_tokens);
+        LC_LOG("request=%s finish=%s promptTokens=%d completionTokens=%d path=%s",
+                string_value(request, "_requestId", "local").c_str(), finish_reason.c_str(),
+                prompt_tokens, completion_tokens, runtime.spec ? "speculative" : "plain");
         set_string(result_json, result.dump());
         if (error != nullptr) *error = nullptr;
         return 0;

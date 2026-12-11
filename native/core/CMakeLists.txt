@@ -33,6 +33,10 @@ target_include_directories(localcore_core PRIVATE
     ${LLAMA_CPP_DIR}/common
     ${LLAMA_CPP_DIR}/tools/mtmd)
 target_link_libraries(localcore_core PRIVATE llama-common mtmd)
+# Android 诊断日志走 logcat，需要 liblog；其他平台不带这个库。
+if(ANDROID)
+    target_link_libraries(localcore_core PRIVATE log)
+endif()
 target_link_options(localcore_core PRIVATE "LINKER:--exclude-libs,ALL")
 target_compile_definitions(localcore_core PRIVATE
     LOCALCORE_CORE_VERSION="${LOCALCORE_CORE_VERSION}"
