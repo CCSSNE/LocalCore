@@ -140,6 +140,7 @@
 
 ## 构建策略
 
+- 【编译目标铁律 · 用户明令 2026-12-11】只在安卓上用，**禁止编译任何 x86_64 / amd64 / Windows 桌面产物**（x86_64 so、amd64 so、dll、exe、native-core-build 之类）。核心 SO 只编 Android ABI：`arm64-v8a`（真机）和 `x86_64`（雷电模拟器，属 Android ABI，不是 Windows 桌面）；除此之外一律不编。build-core.ps1 的 `$Abis` 只允许这两个 Android ABI，不得加入任何桌面目标。
 - 本项目只做本地构建，不使用远程 CI 或 GitHub Actions。
 - `.github/workflows/` 必须保持为空且不重新引入 workflow；本地验证和构建是唯一交付路径。
 - 不要把 APK、构建日志、临时配置或本机缓存提交到 Git。
