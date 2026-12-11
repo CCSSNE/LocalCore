@@ -759,7 +759,15 @@ extern "C" LOCALCORE_EXPORT int localcore_core_load_model(
         }
         llama_model_params model_params = llama_model_default_params();
         model_params.load_mtp = (spec_type == common_speculative_type_to_str(COMMON_SPECULATIVE_TYPE_DRAFT_MTP));
-        runtime.model = llama_model_load_from_file(model_path.c_str(), model_params);
+        // PLE（per-layer embedding 表）作为额外 GGUF 分片加载，由配对按钮写入 plePath。
+        // 第二片走 mmap + lazy AUTO，按行从文件读，不驻留主机内存；主权重正常加载。
+        const std::string ple_path = string_value(request, "plePath");
+        std::vector<std::string> model_paths = { model_path };
+        if (!ple_path.empty()) model_paths.push_back(ple_path);
+        std::vector<const char *> c_paths;
+        c_paths.reserve(model_paths.size());
+        for (const auto & item : model_paths) c_paths.push_back(item.c_str());
+        runtime.model = llama_model_load_from_splits(c_paths.data(), c_paths.size(), model_params);
         if (runtime.model == nullptr) throw std::runtime_error("llama.cpp 无法加载模型: " + model_path);
         llama_context_params context_params = context_parameters(request, runtime.progress);
         runtime.batch_size = static_cast<int32_t>(context_params.n_batch);
@@ -842,8 +850,15 @@ extern "C" LOCALCORE_EXPORT int localcore_core_estimate_memory(
         model_params.no_alloc = true;
         model_params.load_mode = LLAMA_LOAD_MODE_NONE;
         const std::string path = required(request, "modelPath").get<std::string>();
+        const std::string ple_path = string_value(request, "plePath");
+        std::vector<std::string> estimate_paths = { path };
+        if (!ple_path.empty()) estimate_paths.push_back(ple_path);
+        std::vector<const char *> estimate_c_paths;
+        estimate_c_paths.reserve(estimate_paths.size());
+        for (const auto & item : estimate_paths) estimate_c_paths.push_back(item.c_str());
         owned<llama_model, llama_model_free> model(
-                llama_model_load_from_file(path.c_str(), model_params), llama_model_free);
+                llama_model_load_from_splits(estimate_c_paths.data(), estimate_c_paths.size(), model_params),
+                llama_model_free);
         if (!model) throw std::runtime_error("内存估算无法读取模型结构: " + path);
         owned<llama_context, llama_free> context(llama_init_from_model(model.get(), context_params), llama_free);
         if (!context) throw std::runtime_error("内存估算无法规划上下文和计算图");

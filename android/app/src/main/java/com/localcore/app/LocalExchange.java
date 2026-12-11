@@ -193,22 +193,22 @@ public final class LocalExchange {
         events.info("resource", "模型下载源已切换为 " + sourceId);
     }
 
-    // 单一配对入口：读 GGUF general.architecture 判断类型。
-    // clip = 视觉塔(投影)，其余 LLM 架构 = 草稿模型。MMPROJ 与草稿天然互斥。
+    // 单一配对入口：clip=视觉塔；单 tensor per_layer_token_embd.weight=PLE；
+    // 其余 LLM 架构=草稿模型。PLE 与主模型架构相同，只能按 tensor 特征区分。
     public void importPair(Uri uri, String modelId) throws Exception {
-        String architecture;
+        String kind;
         try (InputStream input = open(uri)) {
-            architecture = com.localcore.io.GgufMeta.architecture(input, displayName(uri));
+            kind = com.localcore.io.GgufMeta.inspectKind(input, displayName(uri));
         }
-        if (architecture == null || architecture.trim().isEmpty()) {
-            throw new IllegalArgumentException("GGUF 缺少 general.architecture，无法判断配对类型");
-        }
-        if ("clip".equalsIgnoreCase(architecture.trim())) {
+        if ("mmproj".equals(kind)) {
             importMmproj(uri, modelId);
-            events.info("resource", "配对识别 " + architecture + " => 视觉塔 " + modelId);
+            events.info("resource", "配对识别 " + kind + " => 视觉塔 " + modelId);
+        } else if ("ple".equals(kind)) {
+            importPle(uri, modelId);
+            events.info("resource", "配对识别 " + kind + " => PLE 表 " + modelId);
         } else {
             importDraft(uri, modelId);
-            events.info("resource", "配对识别 " + architecture + " => 草稿模型 " + modelId);
+            events.info("resource", "配对识别 " + kind + " => 草稿模型 " + modelId);
         }
     }
 
@@ -252,6 +252,21 @@ public final class LocalExchange {
         events.info("resource", "草稿模型已配对 " + modelId + " <- " + resourceId);
     }
 
+    public void importPle(Uri uri, String modelId) throws Exception {
+        String name = displayName(uri);
+        String resourceId = uniqueResourceId("local.ple." + sanitize(stripSuffix(name, ".gguf")));
+        JSONObject descriptor = descriptor(resourceId, "model");
+        try (InputStream input = open(uri)) {
+            resources.importResource(descriptor, input);
+        }
+        JSONObject next = config.current();
+        upsertResource(next, descriptor);
+        JSONObject model = modelById(next, modelId);
+        model.put("ple", resourceId);
+        config.activate(next.toString());
+        events.info("resource", "PLE 表已配对 " + modelId + " <- " + resourceId);
+    }
+
     public void deleteModel(String modelId) throws Exception {
         JSONObject next = config.current();
         JSONArray models = next.getJSONArray("models");
@@ -269,11 +284,13 @@ public final class LocalExchange {
         if (!target.optString("resource").isEmpty()) candidates.add(target.optString("resource"));
         if (!target.optString("mmproj").isEmpty()) candidates.add(target.optString("mmproj"));
         if (!target.optString("draft").isEmpty()) candidates.add(target.optString("draft"));
+        if (!target.optString("ple").isEmpty()) candidates.add(target.optString("ple"));
         for (int i = 0; i < keptModels.length(); i++) {
             JSONObject model = keptModels.getJSONObject(i);
             candidates.remove(model.optString("resource"));
             candidates.remove(model.optString("mmproj"));
             candidates.remove(model.optString("draft"));
+            candidates.remove(model.optString("ple"));
         }
         candidates.remove(CORE_ID);
         // ResourceManager.delete 要求描述符仍在配置中，所以先删文件再更新配置。

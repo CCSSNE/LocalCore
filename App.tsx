@@ -189,6 +189,7 @@ function parseModels(root: any): ModelEntry[] {
       name: String(m?.name ?? m?.id ?? '未命名'),
       paired:
         !!(m?.mmproj && String(m.mmproj).length > 0) ||
+        !!(m?.ple && String(m.ple).length > 0) ||
         (Array.isArray(m?.capabilities) && m.capabilities.includes('vision')),
       exportable: !!resource?.path && !external,
       external,
@@ -1757,7 +1758,7 @@ export default function App() {
               onPress={() =>
                 run(
                   '配对',
-                  pickAnd('选择配对文件（视觉塔/草稿）', uri => Backend.importPair(uri, model.id)),
+                  pickAnd('选择配对文件（视觉塔/草稿/PLE）', uri => Backend.importPair(uri, model.id)),
                   () => {
                     fetchModels();
                   },

@@ -54,6 +54,39 @@ public final class GgufMeta {
         return null;
     }
 
+    // 配对类型识别：clip=视觉塔；仅一个 tensor 且名为 per_layer_token_embd.weight=PLE；
+    // 其余 LLM 架构=草稿模型。PLE 与主模型的 general.architecture 相同（qwen4exp），
+    // 无法靠架构区分，只能按 tensor 数量与首 tensor 名称判断。
+    public static String inspectKind(InputStream stream, String name) throws IOException {
+        DataInputStream input = stream instanceof DataInputStream ? (DataInputStream) stream
+                : new DataInputStream(stream instanceof BufferedInputStream ? stream
+                        : new BufferedInputStream(stream, 1 << 16));
+        byte[] magic = new byte[4];
+        input.readFully(magic);
+        if (magic[0] != 'G' || magic[1] != 'G' || magic[2] != 'U' || magic[3] != 'F') {
+            throw new IOException("不是 GGUF 文件: " + name);
+        }
+        readU32(input);
+        long tensors = readU64(input);
+        long pairs = readU64(input);
+        String arch = null;
+        for (long i = 0; i < pairs; i++) {
+            String key = readString(input);
+            int type = (int) readU32(input);
+            if (GENERAL_ARCHITECTURE.equals(key) && type == TYPE_STRING) {
+                arch = readString(input);
+            } else {
+                skipValue(input, type);
+            }
+        }
+        if (arch != null && "clip".equalsIgnoreCase(arch.trim())) return "mmproj";
+        if (tensors == 1) {
+            String tensor = readString(input);
+            if ("per_layer_token_embd.weight".equals(tensor)) return "ple";
+        }
+        return "draft";
+    }
+
     private static String parseChatTemplate(DataInputStream input, String name) throws IOException {
             byte[] magic = new byte[4];
             input.readFully(magic);

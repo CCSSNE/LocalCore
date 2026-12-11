@@ -211,6 +211,8 @@ public final class RuntimeManager {
         if (!mmprojId.isEmpty()) request.put("mmprojPath", resources.installedFile(mmprojId).getAbsolutePath());
         String draftId = model.optString("draft");
         if (!draftId.isEmpty()) request.put("draftPath", resources.installedFile(draftId).getAbsolutePath());
+        String pleId = model.optString("ple");
+        if (!pleId.isEmpty()) request.put("plePath", resources.installedFile(pleId).getAbsolutePath());
         // 未配置 specType 时不写入：核心据此探测到草稿能力后自动启用。
         // 显式 "none" 同样不写入会触发自动启用，需写入 "none" 表示用户主动关闭。
         if (load.has("specType")) request.put("specType", load.optString("specType", "none"));
